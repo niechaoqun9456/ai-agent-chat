@@ -47,36 +47,10 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _showBaseUrlDialog(BuildContext context, String currentUrl) async {
-    final controller = TextEditingController(text: currentUrl);
     final updated = await showDialog<String>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('后端 API 地址'),
-          content: TextField(
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: 'API Base URL',
-              hintText: 'http://127.0.0.1:8000',
-              helperText: '开发期连本机，部署后可改成云端 Box 域名',
-              border: OutlineInputBorder(),
-            ),
-            autofocus: true,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-              child: const Text('保存'),
-            ),
-          ],
-        );
-      },
+      builder: (dialogContext) => _BaseUrlDialog(currentUrl: currentUrl),
     );
-    controller.dispose();
     if (updated != null && context.mounted) {
       context.read<ChatBloc>().add(ChatBaseUrlUpdated(updated));
     }
@@ -158,6 +132,58 @@ class _ChatPageState extends State<ChatPage> {
           );
         },
       ),
+    );
+  }
+}
+
+class _BaseUrlDialog extends StatefulWidget {
+  const _BaseUrlDialog({required this.currentUrl});
+
+  final String currentUrl;
+
+  @override
+  State<_BaseUrlDialog> createState() => _BaseUrlDialogState();
+}
+
+class _BaseUrlDialogState extends State<_BaseUrlDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.currentUrl);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('后端 API 地址'),
+      content: TextField(
+        controller: _controller,
+        decoration: const InputDecoration(
+          labelText: 'API Base URL',
+          hintText: 'http://127.0.0.1:8000',
+          helperText: '开发期连本机，部署后可改成云端 Box 域名',
+          border: OutlineInputBorder(),
+        ),
+        autofocus: true,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

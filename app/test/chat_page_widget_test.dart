@@ -203,4 +203,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('chat_error_banner')), findsNothing);
   });
+
+  testWidgets('设置弹窗取消后正常关闭且不崩溃', (tester) async {
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+
+    await tester.tap(find.byTooltip('设置 API 地址'));
+    await tester.pumpAndSettle();
+    expect(find.text('后端 API 地址'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('后端 API 地址'), findsNothing);
+  });
+
+  testWidgets('设置弹窗保存后更新 Bloc 中的 baseUrl', (tester) async {
+    // 用真实仓库验证 baseUrl 的写读与规范化（此流程不发起网络请求）。
+    final httpRepository = HttpChatRepository(baseUrl: 'http://127.0.0.1:8000');
+    await tester.pumpWidget(
+      AiChatApp(repository: httpRepository, loadInitialSessions: false),
+    );
+
+    await tester.tap(find.byTooltip('设置 API 地址'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'API Base URL'),
+      'http://10.0.2.2:8000',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('后端 API 地址'), findsNothing);
+    expect(find.textContaining('http://10.0.2.2:8000'), findsOneWidget);
+  });
 }
