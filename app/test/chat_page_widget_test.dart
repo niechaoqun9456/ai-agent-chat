@@ -1,0 +1,206 @@
+import 'dart:async';
+
+import 'package:ai_chat_app/bloc/chat_bloc.dart';
+import 'package:ai_chat_app/data/chat_repository.dart';
+import 'package:ai_chat_app/main.dart';
+import 'package:ai_chat_app/models/chat_message.dart';
+import 'package:ai_chat_app/models/chat_sse_event.dart';
+import 'package:ai_chat_app/ui/chat_page.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class MockChatRepository extends Mock implements ChatRepository {}
+
+void main() {
+  late MockChatRepository repository;
+
+  setUp(() {
+    repository = MockChatRepository();
+    when(() => repository.baseUrl).thenReturn('http://127.0.0.1:8000');
+    when(() => repository.listSessions()).thenAnswer((_) async => const []);
+  });
+
+  testWidgets('流式渲染工具调用中间态、逐字打字机输出以及结束态', (tester) async {
+    final controller = StreamController<ChatSseEvent>();
+    addTearDown(() => unawaited(controller.close()));
+
+    when(
+      () => repository.streamChat(
+        message: '北京天气怎么样？',
+        sessionId: any(named: 'sessionId'),
+      ),
+    ).thenAnswer((_) => controller.stream);
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+
+    // 输入并点击发送
+    await tester.enterText(
+      find.byKey(const Key('chat_input_field')),
+      '北京天气怎么样？',
+    );
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pump();
+
+    expect(find.text('北京天气怎么样？'), findsOneWidget);
+    expect(find.text('思考中…'), findsOneWidget);
+
+    // 1. 收到 tool_call：显示中间态卡片
+    controller.add(
+      const ToolCallSseEvent(
+        id: 'tc_1',
+        name: 'get_weather',
+        arguments: '{"city":"北京"}',
+      ),
+    );
+    await tester.pump();
+    expect(find.text('正在调用 get_weather…'), findsOneWidget);
+
+    // 2. 收到 tool_result：卡片状态更新为已调用
+    controller.add(
+      const ToolResultSseEvent(
+        id: 'tc_1',
+        name: 'get_weather',
+        result: '{"city":"北京","temperature":6}',
+        isError: false,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('已调用 get_weather'), findsOneWidget);
+
+    // 3. 逐片收到 token：打字机增量渲染 + 流式光标
+    controller.add(const TokenSseEvent(delta: '北京目前 '));
+    await tester.pump();
+    expect(find.text('北京目前 ▍'), findsOneWidget);
+
+    controller.add(const TokenSseEvent(delta: '6°C，晴朗。'));
+    await tester.pump();
+    expect(find.text('北京目前 6°C，晴朗。▍'), findsOneWidget);
+
+    // 4. 收到 done：光标消失，展示完整文本
+    controller.add(
+      const DoneSseEvent(sessionId: 's1', finishReason: 'stop', iterations: 2),
+    );
+    unawaited(controller.close());
+    await tester.pump();
+    expect(find.text('北京目前 6°C，晴朗。'), findsOneWidget);
+  });
+
+  testWidgets('消息溢出视口时，流式输出会自动将列表滚到底部', (tester) async {
+    tester.view.physicalSize = const Size(400, 500);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = StreamController<ChatSseEvent>();
+
+    when(() => repository.getSessionMessages('long_session')).thenAnswer(
+      (_) async => List<ChatMessage>.generate(
+        18,
+        (i) => ChatMessage(
+          id: 'seed_$i',
+          role: i.isEven ? MessageRole.user : MessageRole.assistant,
+          content: '历史消息 #$i —— 用于撑满视口测试自动滚动效果',
+        ),
+      ),
+    );
+    when(
+      () => repository.streamChat(
+        message: '最新一条问题',
+        sessionId: 'long_session',
+      ),
+    ).thenAnswer((_) => controller.stream);
+
+    final bloc = ChatBloc(repository: repository)
+      ..add(const ChatSessionSelected('long_session'));
+    // 注意 addTearDown 按 LIFO 顺序执行：先关流再关 Bloc，避免 emit.forEach 挂起
+    addTearDown(bloc.close);
+    addTearDown(() => unawaited(controller.close()));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BlocProvider<ChatBloc>.value(
+          value: bloc,
+          child: const ChatPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byKey(const Key('chat_message_list'));
+    final listView = tester.widget<ListView>(listFinder);
+    final scrollController = listView.controller!;
+
+    // 先手动滚回顶部，验证发新消息和流式输出时会主动滚回底部
+    scrollController.jumpTo(0);
+    await tester.pump();
+    expect(scrollController.offset, 0);
+
+    await tester.enterText(
+      find.byKey(const Key('chat_input_field')),
+      '最新一条问题',
+    );
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    expect(scrollController.offset, greaterThan(0));
+    expect(
+      scrollController.offset,
+      closeTo(scrollController.position.maxScrollExtent, 1.0),
+    );
+
+    controller.add(
+      const TokenSseEvent(delta: '这是一段很长的流式回复，确保列表始终跟随到底部。\n第二行内容\n第三行内容'),
+    );
+    controller.add(
+      const DoneSseEvent(
+        sessionId: 'long_session',
+        finishReason: 'stop',
+        iterations: 1,
+      ),
+    );
+    unawaited(controller.close());
+    await tester.pumpAndSettle();
+
+    expect(
+      scrollController.offset,
+      closeTo(scrollController.position.maxScrollExtent, 1.0),
+    );
+    expect(find.textContaining('第三行内容'), findsOneWidget);
+  });
+
+  testWidgets('服务端返回错误事件时展示错误横幅且可关闭', (tester) async {
+    when(
+      () => repository.streamChat(
+        message: '触发错误',
+        sessionId: any(named: 'sessionId'),
+      ),
+    ).thenAnswer(
+      (_) => Stream<ChatSseEvent>.fromIterable(const [
+        ErrorSseEvent(
+          code: 'missing_api_key',
+          message: '未配置 DEEPSEEK_API_KEY',
+        ),
+      ]),
+    );
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+
+    await tester.enterText(find.byKey(const Key('chat_input_field')), '触发错误');
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('chat_error_banner')), findsOneWidget);
+    expect(find.text('未配置 DEEPSEEK_API_KEY'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('chat_error_banner')), findsNothing);
+  });
+}

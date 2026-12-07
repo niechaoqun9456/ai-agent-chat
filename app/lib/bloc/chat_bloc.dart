@@ -1,0 +1,331 @@
+import 'package:ai_chat_app/config/app_config.dart';
+import 'package:ai_chat_app/data/chat_repository.dart';
+import 'package:ai_chat_app/models/chat_message.dart';
+import 'package:ai_chat_app/models/chat_session.dart';
+import 'package:ai_chat_app/models/chat_sse_event.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+part 'chat_event.dart';
+part 'chat_state.dart';
+
+/// 聊天核心 Bloc：把 SSE 事件流映射为清晰、可测试的状态迁移。
+class ChatBloc extends Bloc<ChatEvent, ChatState> {
+  ChatBloc({required ChatRepository repository})
+      : _repository = repository,
+        super(ChatState(baseUrl: repository.baseUrl)) {
+    on<ChatSessionsLoaded>(_onSessionsLoaded);
+    on<ChatSessionSelected>(_onSessionSelected);
+    on<ChatNewSessionStarted>(_onNewSessionStarted);
+    on<ChatSessionDeleted>(_onSessionDeleted);
+    on<ChatMessageSent>(_onMessageSent);
+    on<ChatBaseUrlUpdated>(_onBaseUrlUpdated);
+    on<ChatErrorDismissed>(_onErrorDismissed);
+  }
+
+  final ChatRepository _repository;
+  int _messageSeq = 0;
+
+  Future<void> _onSessionsLoaded(
+    ChatSessionsLoaded event,
+    Emitter<ChatState> emit,
+  ) async {
+    try {
+      final sessions = await _repository.listSessions();
+      emit(state.copyWith(sessions: sessions, clearError: true));
+    } catch (e) {
+      emit(state.copyWith(
+        status: ChatStatus.error,
+        errorMessage: '无法加载会话列表：$e',
+      ));
+    }
+  }
+
+  Future<void> _onSessionSelected(
+    ChatSessionSelected event,
+    Emitter<ChatState> emit,
+  ) async {
+    if (state.isBusy) return;
+    emit(state.copyWith(status: ChatStatus.loading, clearError: true));
+    try {
+      final history = await _repository.getSessionMessages(event.sessionId);
+      emit(state.copyWith(
+        status: ChatStatus.done,
+        currentSessionId: event.sessionId,
+        messages: history,
+        clearError: true,
+      ));
+    } catch (e) {
+      emit(state.copyWith(
+        status: ChatStatus.error,
+        errorMessage: '加载历史消息失败：$e',
+      ));
+    }
+  }
+
+  void _onNewSessionStarted(
+    ChatNewSessionStarted event,
+    Emitter<ChatState> emit,
+  ) {
+    if (state.isBusy) return;
+    emit(state.copyWith(
+      status: ChatStatus.initial,
+      messages: const [],
+      clearCurrentSession: true,
+      clearError: true,
+    ));
+  }
+
+  Future<void> _onSessionDeleted(
+    ChatSessionDeleted event,
+    Emitter<ChatState> emit,
+  ) async {
+    try {
+      await _repository.deleteSession(event.sessionId);
+      final remaining =
+          state.sessions.where((s) => s.id != event.sessionId).toList();
+      final deletedCurrent = state.currentSessionId == event.sessionId;
+      emit(state.copyWith(
+        sessions: remaining,
+        messages: deletedCurrent ? const [] : state.messages,
+        clearCurrentSession: deletedCurrent,
+        status: deletedCurrent ? ChatStatus.initial : state.status,
+        clearError: true,
+      ));
+    } catch (e) {
+      emit(state.copyWith(
+        status: ChatStatus.error,
+        errorMessage: '删除会话失败：$e',
+      ));
+    }
+  }
+
+  Future<void> _onMessageSent(
+    ChatMessageSent event,
+    Emitter<ChatState> emit,
+  ) async {
+    final trimmed = event.content.trim();
+    if (trimmed.isEmpty || state.isBusy) {
+      return;
+    }
+
+    final userMessage = ChatMessage(
+      id: 'user_${++_messageSeq}',
+      role: MessageRole.user,
+      content: trimmed,
+    );
+    final assistantId = 'assistant_${++_messageSeq}';
+    final placeholderAssistant = ChatMessage(
+      id: assistantId,
+      role: MessageRole.assistant,
+      content: '',
+      isStreaming: true,
+    );
+
+    // 1. 立即进入 loading 状态并落入用户消息与助手占位气泡，给用户即时反馈
+    emit(state.copyWith(
+      status: ChatStatus.loading,
+      messages: [...state.messages, userMessage, placeholderAssistant],
+      clearError: true,
+    ));
+
+    // 2. 用 emit.forEach 消费 SSE 流：
+    // 相比手动维护 StreamSubscription + 内部事件，emit.forEach 会在 Bloc 关闭时自动取消订阅，
+    // 且让 bloc_test 能按顺序精确验证每一次状态迁移（loading -> streaming -> done / error）。
+    await emit.forEach<ChatSseEvent>(
+      _repository.streamChat(
+        message: trimmed,
+        sessionId: state.currentSessionId,
+      ),
+      onData: (sseEvent) => _reduceSseEvent(
+        current: state,
+        assistantId: assistantId,
+        userPreview: trimmed,
+        sseEvent: sseEvent,
+      ),
+      onError: (error, _) => _toErrorState(
+        current: state,
+        assistantId: assistantId,
+        message: error.toString(),
+      ),
+    );
+
+    // 兜底：如果服务端异常断流导致未收到 done/error，避免界面永远卡在 streaming 状态
+    if (state.status == ChatStatus.loading ||
+        state.status == ChatStatus.streaming) {
+      final active = state.messages
+          .where((m) => m.id == assistantId)
+          .firstOrNull;
+      final hasOutput = active != null &&
+          (active.content.isNotEmpty || active.toolCalls.isNotEmpty);
+      if (hasOutput) {
+        emit(state.copyWith(
+          status: ChatStatus.done,
+          messages: _updateAssistant(
+            state.messages,
+            assistantId,
+            (msg) => msg.copyWith(isStreaming: false),
+          ),
+        ));
+      } else {
+        emit(_toErrorState(
+          current: state,
+          assistantId: assistantId,
+          message: '连接意外中断，未收到完整回复。',
+        ));
+      }
+    }
+  }
+
+  void _onBaseUrlUpdated(
+    ChatBaseUrlUpdated event,
+    Emitter<ChatState> emit,
+  ) {
+    _repository.baseUrl = event.baseUrl;
+    emit(state.copyWith(
+      baseUrl: _repository.baseUrl,
+      clearError: true,
+    ));
+  }
+
+  void _onErrorDismissed(
+    ChatErrorDismissed event,
+    Emitter<ChatState> emit,
+  ) {
+    emit(state.copyWith(
+      status: state.messages.isEmpty ? ChatStatus.initial : ChatStatus.done,
+      clearError: true,
+    ));
+  }
+
+  ChatState _reduceSseEvent({
+    required ChatState current,
+    required String assistantId,
+    required String userPreview,
+    required ChatSseEvent sseEvent,
+  }) {
+    return switch (sseEvent) {
+      SessionSseEvent(:final sessionId) => current.copyWith(
+          currentSessionId: sessionId,
+          sessions: _upsertSessionList(current.sessions, sessionId, userPreview),
+        ),
+      ToolCallSseEvent(:final id, :final name, :final arguments) =>
+        current.copyWith(
+          status: ChatStatus.streaming,
+          messages: _updateAssistant(
+            current.messages,
+            assistantId,
+            (msg) => msg.copyWith(
+              toolCalls: [
+                ...msg.toolCalls,
+                ToolCallTrace(
+                  id: id,
+                  name: name,
+                  arguments: arguments,
+                  status: ToolCallStatus.running,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ToolResultSseEvent(:final id, :final result, :final isError) =>
+        current.copyWith(
+          status: ChatStatus.streaming,
+          messages: _updateAssistant(
+            current.messages,
+            assistantId,
+            (msg) => msg.copyWith(
+              toolCalls: msg.toolCalls.map((trace) {
+                if (trace.id != id) return trace;
+                return trace.copyWith(
+                  status:
+                      isError ? ToolCallStatus.failed : ToolCallStatus.completed,
+                  result: result,
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+      TokenSseEvent(:final delta) => current.copyWith(
+          status: ChatStatus.streaming,
+          messages: _updateAssistant(
+            current.messages,
+            assistantId,
+            (msg) => msg.copyWith(content: '${msg.content}$delta'),
+          ),
+        ),
+      DoneSseEvent(:final sessionId) => current.copyWith(
+          status: ChatStatus.done,
+          currentSessionId:
+              sessionId.isNotEmpty ? sessionId : current.currentSessionId,
+          messages: _updateAssistant(
+            current.messages,
+            assistantId,
+            (msg) => msg.copyWith(isStreaming: false),
+          ),
+          clearError: true,
+        ),
+      ErrorSseEvent(:final message) => _toErrorState(
+          current: current,
+          assistantId: assistantId,
+          message: message,
+        ),
+    };
+  }
+
+  ChatState _toErrorState({
+    required ChatState current,
+    required String assistantId,
+    required String message,
+  }) {
+    // 如果占位气泡里既没有文本也没有工具调用记录，出错时将其移除，避免留下空白气泡
+    final cleaned = <ChatMessage>[];
+    for (final msg in current.messages) {
+      if (msg.id == assistantId) {
+        if (msg.content.isEmpty && msg.toolCalls.isEmpty) {
+          continue;
+        }
+        cleaned.add(msg.copyWith(isStreaming: false));
+      } else {
+        cleaned.add(msg);
+      }
+    }
+    return current.copyWith(
+      status: ChatStatus.error,
+      messages: cleaned,
+      errorMessage: message,
+    );
+  }
+
+  List<ChatMessage> _updateAssistant(
+    List<ChatMessage> messages,
+    String assistantId,
+    ChatMessage Function(ChatMessage) transform,
+  ) {
+    return messages
+        .map((m) => m.id == assistantId ? transform(m) : m)
+        .toList();
+  }
+
+  List<ChatSession> _upsertSessionList(
+    List<ChatSession> existing,
+    String sessionId,
+    String userPreview,
+  ) {
+    if (sessionId.isEmpty || existing.any((s) => s.id == sessionId)) {
+      return existing;
+    }
+    final title = userPreview.length > 24
+        ? '${userPreview.substring(0, 24)}…'
+        : userPreview;
+    return [
+      ChatSession(
+        id: sessionId,
+        title: title,
+        createdAt: '',
+        updatedAt: '',
+      ),
+      ...existing,
+    ];
+  }
+}
