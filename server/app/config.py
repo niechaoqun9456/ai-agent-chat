@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 SERVER_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = SERVER_ROOT / "data" / "chat.db"
 
@@ -27,6 +29,10 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        # 加载仓库根目录的 .env（已存在的进程环境变量优先，不会被覆盖）
+        load_dotenv(SERVER_ROOT.parent / ".env", override=False)
+        load_dotenv(SERVER_ROOT / ".env", override=False)
+
         raw_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
         raw_db = os.getenv("CHAT_DB_PATH", "").strip()
         raw_max_iter = os.getenv("AGENT_MAX_ITERATIONS", "8").strip()
