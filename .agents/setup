@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FLUTTER_VERSION="3.50.2"
+FLUTTER_HOME="${HOME}/flutter"
+FLUTTER_ARCHIVE_URL="https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
+
+run_step() {
+  local label="$1"
+  shift
+  local start_ts=$SECONDS
+  echo "==> ${label}"
+  "$@"
+  local elapsed=$((SECONDS - start_ts))
+  echo "    done in ${elapsed}s"
+}
+
+install_flutter() {
+  local installed_version=""
+  if [[ -x "${FLUTTER_HOME}/bin/flutter" ]]; then
+    if [[ -f "${FLUTTER_HOME}/bin/cache/flutter.version.json" ]]; then
+      installed_version="$(jq -r '.flutterVersion // empty' "${FLUTTER_HOME}/bin/cache/flutter.version.json")"
+    elif [[ -f "${FLUTTER_HOME}/version" ]]; then
+      installed_version="$(tr -d '[:space:]' < "${FLUTTER_HOME}/version")"
+    fi
+  fi
+
+  if [[ "${installed_version}" == "${FLUTTER_VERSION}" ]]; then
+    echo "    Flutter ${FLUTTER_VERSION} already installed at ${FLUTTER_HOME}"
+  else
+    local tmp_archive
+    tmp_archive="$(mktemp /tmp/flutter-XXXXXX.tar.xz)"
+    trap 'rm -f "${tmp_archive}"' RETURN
+    curl -fsSL --compressed "${FLUTTER_ARCHIVE_URL}" -o "${tmp_archive}"
+    rm -rf "${FLUTTER_HOME}"
+    tar -xf "${tmp_archive}" -C "${HOME}"
+    rm -f "${tmp_archive}"
+    trap - RETURN
+  fi
+
+  export PATH="${FLUTTER_HOME}/bin:${PATH}"
+
+  local path_line='export PATH="$HOME/flutter/bin:$PATH"'
+  local profile
+  for profile in "${HOME}/.profile" "${HOME}/.bash_profile"; do
+    if ! grep -Fqx "${path_line}" "${profile}" 2>/dev/null; then
+      printf '\n%s\n' "${path_line}" >> "${profile}"
+    fi
+  done
+
+  flutter config --no-analytics --suppress-analytics >/dev/null
+}
+
+install_flutter_deps() {
+  (
+    cd "${REPO_ROOT}/app"
+    flutter pub get --suppress-analytics
+  )
+}
+
+install_python_deps() {
+  (
+    cd "${REPO_ROOT}/server"
+    uv sync --frozen --extra dev
+  )
+}
+
+run_step "Ensure Flutter ${FLUTTER_VERSION} SDK" install_flutter
+run_step "Install Flutter packages (app/)" install_flutter_deps
+run_step "Sync Python dependencies (server/)" install_python_deps
