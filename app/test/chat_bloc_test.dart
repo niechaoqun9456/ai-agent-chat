@@ -17,13 +17,13 @@ void main() {
     when(() => repository.baseUrl).thenReturn('http://127.0.0.1:8000');
   });
 
-  group('ChatBloc 状态迁移', () {
+  group('ChatBloc transitions', () {
     blocTest<ChatBloc, ChatState>(
-      '完整流式路径：loading -> streaming (tool_call / tool_result / token) -> done',
+      'full stream path: loading -> streaming -> done',
       build: () {
         when(
           () => repository.streamChat(
-            message: '北京天气',
+            message: 'Beijing weather',
             sessionId: null,
           ),
         ).thenAnswer(
@@ -32,15 +32,15 @@ void main() {
             ToolCallSseEvent(
               id: 'call_1',
               name: 'get_weather',
-              arguments: '{"city":"北京"}',
+              arguments: '{"city":"Beijing"}',
             ),
             ToolResultSseEvent(
               id: 'call_1',
               name: 'get_weather',
-              result: '{"city":"北京","temperature":6}',
+              result: '{"city":"Beijing","temperature":6}',
               isError: false,
             ),
-            TokenSseEvent(delta: '北京 '),
+            TokenSseEvent(delta: 'Beijing '),
             TokenSseEvent(delta: '6°C'),
             DoneSseEvent(
               sessionId: 'sess_1',
@@ -51,18 +51,15 @@ void main() {
         );
         return ChatBloc(repository: repository);
       },
-      act: (bloc) => bloc.add(const ChatMessageSent('北京天气')),
+      act: (bloc) => bloc.add(const ChatMessageSent('Beijing weather')),
       expect: () => [
-        // 1. 发出请求 -> loading（落入用户消息 + 流式占位气泡）
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.loading)
             .having((s) => s.messages.length, 'messages.length', 2)
             .having((s) => s.messages.last.isStreaming, 'isStreaming', true),
-        // 2. 收到 session 事件 -> 记录 sessionId，仍处于 loading 等待首包内容
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.loading)
             .having((s) => s.currentSessionId, 'sessionId', 'sess_1'),
-        // 3. 收到 tool_call -> streaming，挂载运行中的工具卡片
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.streaming)
             .having(
@@ -70,7 +67,6 @@ void main() {
               'tool status',
               ToolCallStatus.running,
             ),
-        // 4. 收到 tool_result -> streaming，工具卡片变为 completed
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.streaming)
             .having(
@@ -78,39 +74,36 @@ void main() {
               'tool status',
               ToolCallStatus.completed,
             ),
-        // 5. 收到第一个 token -> streaming
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having((s) => s.messages.last.content, 'content', '北京 '),
-        // 6. 收到第二个 token -> streaming
+            .having((s) => s.messages.last.content, 'content', 'Beijing '),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having((s) => s.messages.last.content, 'content', '北京 6°C'),
-        // 7. 收到 done -> done，结束流式光标
+            .having((s) => s.messages.last.content, 'content', 'Beijing 6°C'),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.done)
-            .having((s) => s.messages.last.content, 'content', '北京 6°C')
+            .having((s) => s.messages.last.content, 'content', 'Beijing 6°C')
             .having((s) => s.messages.last.isStreaming, 'isStreaming', false),
       ],
     );
 
     blocTest<ChatBloc, ChatState>(
-      'SSE error 路径：loading -> error，并清理空白助手占位气泡',
+      'SSE error path removes empty assistant placeholder',
       build: () {
         when(
-          () => repository.streamChat(message: '你好', sessionId: null),
+          () => repository.streamChat(message: 'hello', sessionId: null),
         ).thenAnswer(
           (_) => Stream<ChatSseEvent>.fromIterable(const [
             SessionSseEvent(sessionId: 'sess_err'),
             ErrorSseEvent(
               code: 'missing_api_key',
-              message: '未配置 DEEPSEEK_API_KEY',
+              message: 'DEEPSEEK_API_KEY is not set',
             ),
           ]),
         );
         return ChatBloc(repository: repository);
       },
-      act: (bloc) => bloc.add(const ChatMessageSent('你好')),
+      act: (bloc) => bloc.add(const ChatMessageSent('hello')),
       expect: () => [
         isA<ChatState>().having((s) => s.status, 'status', ChatStatus.loading),
         isA<ChatState>()
@@ -118,39 +111,38 @@ void main() {
             .having((s) => s.currentSessionId, 'sessionId', 'sess_err'),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.error)
-            .having((s) => s.errorMessage, 'error', '未配置 DEEPSEEK_API_KEY')
-            // 空白的助手占位气泡已被移除，只保留用户消息
+            .having((s) => s.errorMessage, 'error', 'DEEPSEEK_API_KEY is not set')
             .having((s) => s.messages.length, 'messages.length', 1),
       ],
     );
 
     blocTest<ChatBloc, ChatState>(
-      '流中途抛网络异常：loading -> streaming -> error，且保留已输出的半截回复',
+      'mid-stream network error keeps partial reply',
       build: () {
         when(
-          () => repository.streamChat(message: '讲个故事', sessionId: null),
+          () => repository.streamChat(message: 'tell a story', sessionId: null),
         ).thenAnswer((_) async* {
-          yield const TokenSseEvent(delta: '从前有座山');
-          throw ChatApiException('网络断开');
+          yield const TokenSseEvent(delta: 'Once upon a time');
+          throw ChatApiException('network disconnected');
         });
         return ChatBloc(repository: repository);
       },
-      act: (bloc) => bloc.add(const ChatMessageSent('讲个故事')),
+      act: (bloc) => bloc.add(const ChatMessageSent('tell a story')),
       expect: () => [
         isA<ChatState>().having((s) => s.status, 'status', ChatStatus.loading),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having((s) => s.messages.last.content, 'content', '从前有座山'),
+            .having((s) => s.messages.last.content, 'content', 'Once upon a time'),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.error)
-            .having((s) => s.errorMessage, 'error', '网络断开')
-            .having((s) => s.messages.last.content, 'content', '从前有座山')
+            .having((s) => s.errorMessage, 'error', 'network disconnected')
+            .having((s) => s.messages.last.content, 'content', 'Once upon a time')
             .having((s) => s.messages.last.isStreaming, 'isStreaming', false),
       ],
     );
 
     blocTest<ChatBloc, ChatState>(
-      '切换历史会话与修改 API Base URL',
+      'load session history and update API base URL',
       build: () {
         var currentUrl = 'http://127.0.0.1:8000';
         when(() => repository.baseUrl).thenAnswer((_) => currentUrl);
@@ -160,8 +152,8 @@ void main() {
         });
         when(() => repository.getSessionMessages('s_old')).thenAnswer(
           (_) async => const [
-            ChatMessage(id: 'm1', role: MessageRole.user, content: '历史问题'),
-            ChatMessage(id: 'm2', role: MessageRole.assistant, content: '历史回答'),
+            ChatMessage(id: 'm1', role: MessageRole.user, content: 'old question'),
+            ChatMessage(id: 'm2', role: MessageRole.assistant, content: 'old answer'),
           ],
         );
         return ChatBloc(repository: repository);
@@ -183,13 +175,13 @@ void main() {
     );
 
     blocTest<ChatBloc, ChatState>(
-      '加载会话列表成功',
+      'loads session list',
       build: () {
         when(() => repository.listSessions()).thenAnswer(
           (_) async => const [
             ChatSession(
               id: 's1',
-              title: '天气查询',
+              title: 'Weather check',
               createdAt: '2026-01-01',
               updatedAt: '2026-01-01',
             ),

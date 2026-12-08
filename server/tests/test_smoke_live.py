@@ -37,7 +37,9 @@ async def test_deepseek_live_tool_calling_smoke(tmp_path: Path) -> None:
 
     events = [
         event
-        async for event in loop.run_turn("请用工具查一下北京现在的天气，并用一句话告诉我温度。")
+        async for event in loop.run_turn(
+            "Use the weather tool for Beijing and reply with the temperature in one sentence."
+        )
     ]
 
     assert not any(isinstance(e, ErrorEvent) for e in events)

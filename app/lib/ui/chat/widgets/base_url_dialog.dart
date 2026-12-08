@@ -22,8 +22,8 @@ class _BaseUrlDialogState extends State<_BaseUrlDialog> {
   late final TextEditingController _controller;
 
   static const _presets = [
-    ('本机服务', 'http://127.0.0.1:8000'),
-    ('Android 模拟器', 'http://10.0.2.2:8000'),
+    ('Localhost', 'http://127.0.0.1:8000'),
+    ('Android emulator', 'http://10.0.2.2:8000'),
   ];
 
   @override
@@ -60,7 +60,7 @@ class _BaseUrlDialogState extends State<_BaseUrlDialog> {
           ),
           const SizedBox(width: 12),
           Text(
-            '后端 API 地址',
+            'Backend API URL',
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
               color: palette.ink,
               fontWeight: FontWeight.w600,
@@ -76,7 +76,7 @@ class _BaseUrlDialogState extends State<_BaseUrlDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '开发期连接本机服务，部署后可切换为云端地址。',
+              'Use localhost during development; switch to your deployed URL in production.',
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(color: palette.inkSecondary),
             ),
@@ -153,11 +153,11 @@ class _BaseUrlDialogState extends State<_BaseUrlDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: const Text('Cancel'),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(_controller.text),
-          child: const Text('保存'),
+          child: const Text('Save'),
         ),
       ],
     );

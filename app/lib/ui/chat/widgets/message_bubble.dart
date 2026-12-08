@@ -168,7 +168,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '流式生成中',
+                          'Streaming',
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
                                 color: palette.accent,
@@ -202,7 +202,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                _copied ? '已复制' : '复制',
+                                _copied ? 'Copied' : 'Copy',
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(
                                       color: _copied
@@ -255,7 +255,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                           _ThinkingDots(color: palette.accent),
                           const SizedBox(width: 10),
                           Text(
-                            '思考中…',
+                            'Thinking…',
                             style: Theme.of(context).textTheme.bodyMedium
                                 ?.copyWith(
                                   color: palette.inkSecondary,

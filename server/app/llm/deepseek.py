@@ -37,8 +37,8 @@ class DeepSeekLLMClient:
     def _get_client(self) -> AsyncOpenAI:
         if not self._api_key:
             raise MissingAPIKeyError(
-                "未配置 DEEPSEEK_API_KEY 环境变量，无法调用 DeepSeek API。"
-                "请设置 export DEEPSEEK_API_KEY='sk-...' 后重启服务。"
+                "DEEPSEEK_API_KEY is not set; cannot call the DeepSeek API. "
+                "Set export DEEPSEEK_API_KEY='sk-...' and restart the server."
             )
         if self._client is None:
             self._client = AsyncOpenAI(
@@ -91,8 +91,8 @@ class DeepSeekLLMClient:
         except MissingAPIKeyError:
             raise
         except AuthenticationError as exc:
-            raise LLMError(f"DeepSeek 鉴权失败，请检查 DEEPSEEK_API_KEY 是否有效: {exc}") from exc
+            raise LLMError(f"DeepSeek authentication failed; check DEEPSEEK_API_KEY: {exc}") from exc
         except APIConnectionError as exc:
-            raise LLMError(f"无法连接到 DeepSeek 服务 ({self._base_url}): {exc}") from exc
+            raise LLMError(f"Cannot reach DeepSeek ({self._base_url}): {exc}") from exc
         except APIError as exc:
-            raise LLMError(f"DeepSeek API 返回错误: {exc}") from exc
+            raise LLMError(f"DeepSeek API error: {exc}") from exc

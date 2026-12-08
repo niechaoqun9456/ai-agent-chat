@@ -66,14 +66,14 @@ ChatSseEvent _decodeEvent(String eventName, String rawData) {
     if (decoded is! Map<String, dynamic>) {
       return ErrorSseEvent(
         code: 'invalid_sse_payload',
-        message: 'SSE 事件数据格式异常：$rawData',
+        message: 'Malformed SSE event data: $rawData',
       );
     }
     payload = decoded;
   } on FormatException catch (e) {
     return ErrorSseEvent(
       code: 'invalid_sse_json',
-      message: 'SSE JSON 解析失败：${e.message}',
+      message: 'Failed to parse SSE JSON: ${e.message}',
     );
   }
 
@@ -102,11 +102,11 @@ ChatSseEvent _decodeEvent(String eventName, String rawData) {
       ),
     'error' => ErrorSseEvent(
         code: (payload['code'] as String?) ?? 'server_error',
-        message: (payload['message'] as String?) ?? '服务端返回未知错误',
+        message: (payload['message'] as String?) ?? 'Unknown server error',
       ),
     _ => ErrorSseEvent(
         code: 'unknown_sse_event',
-        message: '未识别的 SSE 事件类型：$eventName',
+        message: 'Unrecognized SSE event type: $eventName',
       ),
   };
 }

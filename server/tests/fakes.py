@@ -29,7 +29,7 @@ class FakeLLMClient:
             }
         )
         if not self._script:
-            raise AssertionError("FakeLLMClient 剧本已耗尽，Agent 循环调用次数超出预期。")
+            raise AssertionError("FakeLLMClient script exhausted; unexpected extra LLM call.")
 
         turn = self._script.pop(0)
         if isinstance(turn, Exception):

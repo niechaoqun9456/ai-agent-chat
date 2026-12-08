@@ -36,7 +36,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     } catch (e) {
       emit(state.copyWith(
         status: ChatStatus.error,
-        errorMessage: '无法加载会话列表：$e',
+        errorMessage: 'Failed to load sessions: $e',
       ));
     }
   }
@@ -58,7 +58,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     } catch (e) {
       emit(state.copyWith(
         status: ChatStatus.error,
-        errorMessage: '加载历史消息失败：$e',
+        errorMessage: 'Failed to load messages: $e',
       ));
     }
   }
@@ -95,7 +95,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     } catch (e) {
       emit(state.copyWith(
         status: ChatStatus.error,
-        errorMessage: '删除会话失败：$e',
+        errorMessage: 'Failed to delete session: $e',
       ));
     }
   }
@@ -171,7 +171,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         emit(_toErrorState(
           current: state,
           assistantId: assistantId,
-          message: '连接意外中断，未收到完整回复。',
+          message: 'Connection closed before the reply completed.',
         ));
       }
     }

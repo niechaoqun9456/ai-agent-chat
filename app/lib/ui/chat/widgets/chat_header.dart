@@ -62,12 +62,12 @@ class ChatMobileAppBar extends StatelessWidget implements PreferredSizeWidget {
       ),
       actions: [
         IconButton(
-          tooltip: '新建对话',
+          tooltip: 'New chat',
           icon: const Icon(Icons.add_comment_outlined, size: 21),
           onPressed: isBusy ? null : onNewSession,
         ),
         IconButton(
-          tooltip: '设置 API 地址',
+          tooltip: 'API settings',
           icon: const Icon(Icons.tune_rounded, size: 21),
           onPressed: onOpenSettings,
         ),
@@ -111,7 +111,7 @@ class ChatDesktopHeader extends StatelessWidget {
         children: [
           if (!sidebarExpanded) ...[
             IconButton(
-              tooltip: '展开侧边栏',
+              tooltip: 'Expand sidebar',
               icon: const Icon(Icons.view_sidebar_outlined, size: 20),
               onPressed: onExpandSidebar,
             ),
@@ -133,12 +133,12 @@ class ChatDesktopHeader extends StatelessWidget {
           if (!sidebarExpanded) ...[
             const SizedBox(width: 8),
             IconButton(
-              tooltip: '新建对话',
+              tooltip: 'New chat',
               icon: const Icon(Icons.add_comment_outlined, size: 20),
               onPressed: isBusy ? null : onNewSession,
             ),
             IconButton(
-              tooltip: '设置 API 地址',
+              tooltip: 'API settings',
               icon: const Icon(Icons.tune_rounded, size: 20),
               onPressed: onOpenSettings,
             ),
@@ -159,25 +159,25 @@ class _StatusPill extends StatelessWidget {
     final palette = AppPalette.of(context);
     final (label, dotColor, bgColor, textColor) = switch (status) {
       ChatStatus.loading => (
-        '思考中',
+        'Thinking',
         palette.accent,
         palette.accentSoft,
         palette.accentStrong,
       ),
       ChatStatus.streaming => (
-        '输出中',
+        'Streaming',
         palette.accent,
         palette.accentSoft,
         palette.accentStrong,
       ),
       ChatStatus.error => (
-        '请求异常',
+        'Error',
         palette.danger,
         palette.dangerSoft,
         palette.danger,
       ),
       ChatStatus.initial || ChatStatus.done => (
-        '就绪',
+        'Ready',
         palette.success,
         palette.successSoft,
         palette.success,

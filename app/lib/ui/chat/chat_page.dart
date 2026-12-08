@@ -97,13 +97,13 @@ class _ChatPageState extends State<ChatPage> {
 
   String _activeSessionTitle(ChatState state) {
     final currentId = state.currentSessionId;
-    if (currentId == null) return '新对话';
+    if (currentId == null) return 'New chat';
     for (final session in state.sessions) {
       if (session.id == currentId && session.title.trim().isNotEmpty) {
         return session.title;
       }
     }
-    return '当前对话';
+    return 'Current chat';
   }
 
   @override

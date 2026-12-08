@@ -206,7 +206,7 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          _copied ? '已复制' : '复制代码',
+                          _copied ? 'Copied' : 'Copy code',
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
                                 color: _copied

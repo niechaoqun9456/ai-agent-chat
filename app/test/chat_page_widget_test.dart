@@ -22,13 +22,13 @@ void main() {
     when(() => repository.listSessions()).thenAnswer((_) async => const []);
   });
 
-  testWidgets('流式渲染工具调用中间态、逐字打字机输出以及结束态', (tester) async {
+  testWidgets('streams tool calls, typewriter tokens, and done state', (tester) async {
     final controller = StreamController<ChatSseEvent>();
     addTearDown(() => unawaited(controller.close()));
 
     when(
       () => repository.streamChat(
-        message: '北京天气怎么样？',
+        message: "What's the weather in Beijing?",
         sessionId: any(named: 'sessionId'),
       ),
     ).thenAnswer((_) => controller.stream);
@@ -37,59 +37,54 @@ void main() {
       AiChatApp(repository: repository, loadInitialSessions: false),
     );
 
-    // 输入并点击发送
     await tester.enterText(
       find.byKey(const Key('chat_input_field')),
-      '北京天气怎么样？',
+      "What's the weather in Beijing?",
     );
     await tester.tap(find.byKey(const Key('chat_send_button')));
     await tester.pump();
 
-    expect(find.text('北京天气怎么样？'), findsOneWidget);
-    expect(find.text('思考中…'), findsOneWidget);
+    expect(find.text("What's the weather in Beijing?"), findsOneWidget);
+    expect(find.text('Thinking…'), findsOneWidget);
 
-    // 1. 收到 tool_call：显示中间态卡片
     controller.add(
       const ToolCallSseEvent(
         id: 'tc_1',
         name: 'get_weather',
-        arguments: '{"city":"北京"}',
+        arguments: '{"city":"Beijing"}',
       ),
     );
     await tester.pump();
-    expect(find.text('正在调用 get_weather…'), findsOneWidget);
+    expect(find.text('Calling get_weather…'), findsOneWidget);
 
-    // 2. 收到 tool_result：卡片状态更新为已调用
     controller.add(
       const ToolResultSseEvent(
         id: 'tc_1',
         name: 'get_weather',
-        result: '{"city":"北京","temperature":6}',
+        result: '{"city":"Beijing","temperature":6}',
         isError: false,
       ),
     );
     await tester.pump();
-    expect(find.text('已调用 get_weather'), findsOneWidget);
+    expect(find.text('Called get_weather'), findsOneWidget);
 
-    // 3. 逐片收到 token：打字机增量渲染 + 流式光标
-    controller.add(const TokenSseEvent(delta: '北京目前 '));
+    controller.add(const TokenSseEvent(delta: 'Beijing is currently '));
     await tester.pump();
-    expect(find.text('北京目前 ▍'), findsOneWidget);
+    expect(find.text('Beijing is currently ▍'), findsOneWidget);
 
-    controller.add(const TokenSseEvent(delta: '6°C，晴朗。'));
+    controller.add(const TokenSseEvent(delta: '6°C and clear.'));
     await tester.pump();
-    expect(find.text('北京目前 6°C，晴朗。▍'), findsOneWidget);
+    expect(find.text('Beijing is currently 6°C and clear.▍'), findsOneWidget);
 
-    // 4. 收到 done：光标消失，展示完整文本
     controller.add(
       const DoneSseEvent(sessionId: 's1', finishReason: 'stop', iterations: 2),
     );
     unawaited(controller.close());
     await tester.pump();
-    expect(find.text('北京目前 6°C，晴朗。'), findsOneWidget);
+    expect(find.text('Beijing is currently 6°C and clear.'), findsOneWidget);
   });
 
-  testWidgets('消息溢出视口时，流式输出会自动将列表滚到底部', (tester) async {
+  testWidgets('auto-scrolls to bottom when streaming in a long thread', (tester) async {
     tester.view.physicalSize = const Size(400, 500);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -102,17 +97,16 @@ void main() {
         (i) => ChatMessage(
           id: 'seed_$i',
           role: i.isEven ? MessageRole.user : MessageRole.assistant,
-          content: '历史消息 #$i —— 用于撑满视口测试自动滚动效果',
+          content: 'History message #$i — fills the viewport for scroll test',
         ),
       ),
     );
     when(
-      () => repository.streamChat(message: '最新一条问题', sessionId: 'long_session'),
+      () => repository.streamChat(message: 'Latest question', sessionId: 'long_session'),
     ).thenAnswer((_) => controller.stream);
 
     final bloc = ChatBloc(repository: repository)
       ..add(const ChatSessionSelected('long_session'));
-    // 注意 addTearDown 按 LIFO 顺序执行：先关流再关 Bloc，避免 emit.forEach 挂起
     addTearDown(bloc.close);
     addTearDown(() => unawaited(controller.close()));
 
@@ -130,12 +124,11 @@ void main() {
     final listView = tester.widget<ListView>(listFinder);
     final scrollController = listView.controller!;
 
-    // 先手动滚回顶部，验证发新消息和流式输出时会主动滚回底部
     scrollController.jumpTo(0);
     await tester.pump();
     expect(scrollController.offset, 0);
 
-    await tester.enterText(find.byKey(const Key('chat_input_field')), '最新一条问题');
+    await tester.enterText(find.byKey(const Key('chat_input_field')), 'Latest question');
     await tester.tap(find.byKey(const Key('chat_send_button')));
     await tester.pump();
     await tester.pump();
@@ -148,7 +141,12 @@ void main() {
     );
 
     controller.add(
-      const TokenSseEvent(delta: '这是一段很长的流式回复，确保列表始终跟随到底部。\n第二行内容\n第三行内容'),
+      const TokenSseEvent(
+        delta:
+            'Long streaming reply to keep the list pinned at the bottom.\n'
+            'Line two\n'
+            'Line three',
+      ),
     );
     controller.add(
       const DoneSseEvent(
@@ -164,18 +162,21 @@ void main() {
       scrollController.offset,
       closeTo(scrollController.position.maxScrollExtent, 1.0),
     );
-    expect(find.textContaining('第三行内容'), findsOneWidget);
+    expect(find.textContaining('Line three'), findsOneWidget);
   });
 
-  testWidgets('服务端返回错误事件时展示错误横幅且可关闭', (tester) async {
+  testWidgets('shows dismissible error banner on SSE error', (tester) async {
     when(
       () => repository.streamChat(
-        message: '触发错误',
+        message: 'trigger error',
         sessionId: any(named: 'sessionId'),
       ),
     ).thenAnswer(
       (_) => Stream<ChatSseEvent>.fromIterable(const [
-        ErrorSseEvent(code: 'missing_api_key', message: '未配置 DEEPSEEK_API_KEY'),
+        ErrorSseEvent(
+          code: 'missing_api_key',
+          message: 'DEEPSEEK_API_KEY is not set',
+        ),
       ]),
     );
 
@@ -183,61 +184,60 @@ void main() {
       AiChatApp(repository: repository, loadInitialSessions: false),
     );
 
-    await tester.enterText(find.byKey(const Key('chat_input_field')), '触发错误');
+    await tester.enterText(find.byKey(const Key('chat_input_field')), 'trigger error');
     await tester.tap(find.byKey(const Key('chat_send_button')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('chat_error_banner')), findsOneWidget);
-    expect(find.text('未配置 DEEPSEEK_API_KEY'), findsOneWidget);
+    expect(find.text('DEEPSEEK_API_KEY is not set'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('关闭'));
+    await tester.tap(find.byTooltip('Dismiss'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('chat_error_banner')), findsNothing);
   });
 
-  testWidgets('设置弹窗取消后正常关闭且不崩溃', (tester) async {
+  testWidgets('settings dialog cancel closes without crash', (tester) async {
     await tester.pumpWidget(
       AiChatApp(repository: repository, loadInitialSessions: false),
     );
 
-    await tester.tap(find.byTooltip('设置 API 地址'));
+    await tester.tap(find.byTooltip('API settings'));
     await tester.pumpAndSettle();
-    expect(find.text('后端 API 地址'), findsOneWidget);
+    expect(find.text('Backend API URL'), findsOneWidget);
 
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    expect(find.text('后端 API 地址'), findsNothing);
+    expect(find.text('Backend API URL'), findsNothing);
   });
 
-  testWidgets('设置弹窗保存后更新 Bloc 中的 baseUrl', (tester) async {
-    // 用真实仓库验证 baseUrl 的写读与规范化（此流程不发起网络请求）。
+  testWidgets('settings dialog save updates bloc baseUrl', (tester) async {
     final httpRepository = HttpChatRepository(baseUrl: 'http://127.0.0.1:8000');
     await tester.pumpWidget(
       AiChatApp(repository: httpRepository, loadInitialSessions: false),
     );
 
-    await tester.tap(find.byTooltip('设置 API 地址'));
+    await tester.tap(find.byTooltip('API settings'));
     await tester.pumpAndSettle();
 
     await tester.enterText(
       find.widgetWithText(TextField, 'API Base URL'),
       'http://10.0.2.2:8000',
     );
-    await tester.tap(find.text('保存'));
+    await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
-    expect(find.text('后端 API 地址'), findsNothing);
+    expect(find.text('Backend API URL'), findsNothing);
     expect(find.textContaining('http://10.0.2.2:8000'), findsOneWidget);
   });
 
-  testWidgets('宽屏展示常驻侧边栏，且可折叠展开工具调用卡片详情', (tester) async {
+  testWidgets('wide layout sidebar and expandable tool call details', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     when(
       () => repository.streamChat(
-        message: '北京今天天气怎么样？',
+        message: "What's the weather in Beijing today?",
         sessionId: any(named: 'sessionId'),
       ),
     ).thenAnswer(
@@ -246,15 +246,15 @@ void main() {
         ToolCallSseEvent(
           id: 'tc_wide',
           name: 'get_weather',
-          arguments: '{"city":"北京"}',
+          arguments: '{"city":"Beijing"}',
         ),
         ToolResultSseEvent(
           id: 'tc_wide',
           name: 'get_weather',
-          result: '{"city":"北京","temperature":6,"condition":"晴朗"}',
+          result: '{"city":"Beijing","temperature":6,"condition":"Clear"}',
           isError: false,
         ),
-        TokenSseEvent(delta: '北京目前 **6°C**，晴朗。'),
+        const TokenSseEvent(delta: 'Beijing is currently **6°C**, clear.'),
         DoneSseEvent(sessionId: 's_wide', finishReason: 'stop', iterations: 2),
       ]),
     );
@@ -264,30 +264,27 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 宽屏下历史会话侧边栏常驻可见
-    expect(find.text('历史会话'), findsOneWidget);
-    expect(find.byTooltip('设置 API 地址'), findsOneWidget);
-    expect(find.byTooltip('新建对话'), findsOneWidget);
+    expect(find.text('History'), findsOneWidget);
+    expect(find.byTooltip('API settings'), findsOneWidget);
+    expect(find.byTooltip('New chat'), findsOneWidget);
 
-    // 点击推荐卡片触发对话
-    await tester.tap(find.text('北京今天天气怎么样？'));
+    await tester.tap(find.text("What's the weather in Beijing today?"));
     await tester.pumpAndSettle();
 
-    expect(find.text('已调用 get_weather'), findsOneWidget);
-    // 完成后默认收起详情并展示精简摘要；点击后可展开查看 JSON 详情
-    await tester.tap(find.text('已调用 get_weather'));
+    expect(find.text('Called get_weather'), findsOneWidget);
+    await tester.tap(find.text('Called get_weather'));
     await tester.pumpAndSettle();
-    expect(find.text('参数'), findsOneWidget);
-    expect(find.text('返回'), findsOneWidget);
+    expect(find.text('Arguments'), findsOneWidget);
+    expect(find.text('Result'), findsOneWidget);
   });
 
-  testWidgets('助手回复支持流式未闭合代码块与完整 Markdown（标题、列表、引用、表格）', (tester) async {
+  testWidgets('markdown streaming: code fence, list, quote, table', (tester) async {
     final controller = StreamController<ChatSseEvent>();
     addTearDown(() => unawaited(controller.close()));
 
     when(
       () => repository.streamChat(
-        message: '给我写个温度转换示例',
+        message: 'Show a temperature conversion example',
         sessionId: any(named: 'sessionId'),
       ),
     ).thenAnswer((_) => controller.stream);
@@ -298,40 +295,38 @@ void main() {
 
     await tester.enterText(
       find.byKey(const Key('chat_input_field')),
-      '给我写个温度转换示例',
+      'Show a temperature conversion example',
     );
     await tester.tap(find.byKey(const Key('chat_send_button')));
     await tester.pump();
 
-    // 1. 流式阶段：未闭合围栏代码块语言标签不应被光标污染
     controller.add(
       const TokenSseEvent(
         delta:
-            '## 温度换算\n\n```python\ndef c_to_f(c):\n    return c * 9 / 5 + 32',
+            '## Temperature conversion\n\n```python\ndef c_to_f(c):\n    return c * 9 / 5 + 32',
       ),
     );
     await tester.pump();
-    expect(find.text('温度换算'), findsOneWidget);
+    expect(find.text('Temperature conversion'), findsOneWidget);
     expect(find.text('python'), findsOneWidget);
-    expect(find.text('复制代码'), findsOneWidget);
+    expect(find.text('Copy code'), findsOneWidget);
     expect(
       find.text('def c_to_f(c):\n    return c * 9 / 5 + 32▍'),
       findsOneWidget,
     );
 
-    // 2. 闭合代码块并追加列表、引用与表格
     controller.add(
       const TokenSseEvent(
         delta:
             '\n```\n\n'
-            '- **北京**：6°C\n'
-            '- **上海**：14°C\n\n'
-            '1. 先调用 `get_weather`\n'
-            '2. 再执行换算\n\n'
-            '> 提示：结果保留一位小数。\n\n'
-            '| 城市 | 华氏度 |\n'
+            '- **Beijing**: 6°C\n'
+            '- **Shanghai**: 14°C\n\n'
+            '1. Call `get_weather` first\n'
+            '2. Then convert\n\n'
+            '> Tip: round to one decimal.\n\n'
+            '| City | Fahrenheit |\n'
             '| --- | --- |\n'
-            '| 上海 | 57.2°F |',
+            '| Shanghai | 57.2°F |',
       ),
     );
     controller.add(
@@ -351,8 +346,8 @@ void main() {
     );
     expect(find.text('1.'), findsOneWidget);
     expect(find.text('2.'), findsOneWidget);
-    expect(find.text('提示：结果保留一位小数。'), findsOneWidget);
-    expect(find.text('城市'), findsOneWidget);
+    expect(find.text('Tip: round to one decimal.'), findsOneWidget);
+    expect(find.text('City'), findsOneWidget);
     expect(find.text('57.2°F'), findsOneWidget);
   });
 }

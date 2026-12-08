@@ -14,7 +14,7 @@ abstract class ChatRepository {
 
   Future<List<ChatSession>> listSessions();
 
-  Future<ChatSession> createSession({String title = '新对话'});
+  Future<ChatSession> createSession({String title = 'New chat'});
 
   Future<List<ChatMessage>> getSessionMessages(String sessionId);
 
@@ -62,7 +62,7 @@ class HttpChatRepository implements ChatRepository {
     final response = await _httpClient.get(_uri('/api/sessions'));
     if (response.statusCode != 200) {
       throw ChatApiException(
-        '获取会话列表失败 (HTTP ${response.statusCode})',
+        'Failed to list sessions (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
     }
@@ -74,7 +74,7 @@ class HttpChatRepository implements ChatRepository {
   }
 
   @override
-  Future<ChatSession> createSession({String title = '新对话'}) async {
+  Future<ChatSession> createSession({String title = 'New chat'}) async {
     final response = await _httpClient.post(
       _uri('/api/sessions'),
       headers: const {'Content-Type': 'application/json'},
@@ -82,7 +82,7 @@ class HttpChatRepository implements ChatRepository {
     );
     if (response.statusCode != 201 && response.statusCode != 200) {
       throw ChatApiException(
-        '创建会话失败 (HTTP ${response.statusCode})',
+        'Failed to create session (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
     }
@@ -95,7 +95,7 @@ class HttpChatRepository implements ChatRepository {
     final response = await _httpClient.get(_uri('/api/sessions/$sessionId/messages'));
     if (response.statusCode != 200) {
       throw ChatApiException(
-        '加载历史消息失败 (HTTP ${response.statusCode})',
+        'Failed to load messages (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
     }
@@ -110,7 +110,7 @@ class HttpChatRepository implements ChatRepository {
     final response = await _httpClient.delete(_uri('/api/sessions/$sessionId'));
     if (response.statusCode != 200) {
       throw ChatApiException(
-        '删除会话失败 (HTTP ${response.statusCode})',
+        'Failed to delete session (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
     }
@@ -135,13 +135,13 @@ class HttpChatRepository implements ChatRepository {
     try {
       response = await _httpClient.send(request);
     } catch (e) {
-      throw ChatApiException('无法连接服务端 ($_baseUrl)：$e');
+      throw ChatApiException('Cannot reach server ($_baseUrl): $e');
     }
 
     if (response.statusCode != 200) {
       final errorBody = await response.stream.bytesToString();
       throw ChatApiException(
-        '对话请求失败 (HTTP ${response.statusCode})：$errorBody',
+        'Chat request failed (HTTP ${response.statusCode}): $errorBody',
         statusCode: response.statusCode,
       );
     }

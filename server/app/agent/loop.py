@@ -72,7 +72,7 @@ class AgentLoop:
     ) -> AsyncIterator[AgentEvent]:
         clean_input = user_message.strip()
         if not clean_input:
-            yield ErrorEvent(code="empty_message", message="消息内容不能为空。")
+            yield ErrorEvent(code="empty_message", message="Message cannot be empty.")
             return
 
         session = self._store.ensure_session(session_id)
@@ -123,7 +123,7 @@ class AgentLoop:
                 yield ErrorEvent(code=exc.code, message=str(exc))
                 return
             except Exception as exc:  # noqa: BLE001 — 兜底保护，确保前端收到明确的 SSE error 事件
-                yield ErrorEvent(code="unexpected_llm_error", message=f"模型调用异常: {exc}")
+                yield ErrorEvent(code="unexpected_llm_error", message=f"LLM call failed: {exc}")
                 return
 
             assistant_text = "".join(content_parts)
@@ -134,7 +134,7 @@ class AgentLoop:
             if finish_reason == "tool_calls" and not ordered_tool_calls:
                 yield ErrorEvent(
                     code="invalid_tool_call",
-                    message="模型返回了 finish_reason=tool_calls，但未提供任何可执行的工具调用。",
+                    message="Model returned finish_reason=tool_calls but supplied no executable tool calls.",
                 )
                 return
 
@@ -204,5 +204,8 @@ class AgentLoop:
         # 超过最大迭代上限保护：防止模型在异常场景下无限循环调用工具
         yield ErrorEvent(
             code="max_iterations",
-            message=f"工具调用次数超过上限 ({self._max_iterations})，已自动中止以防死循环。",
+            message=(
+                f"Tool call iterations exceeded the limit ({self._max_iterations}); "
+                "stopped to prevent an infinite loop."
+            ),
         )

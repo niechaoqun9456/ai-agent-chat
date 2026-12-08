@@ -124,12 +124,12 @@ class SQLiteSessionStore:
 
     def create_session(
         self,
-        title: str = "新对话",
+        title: str = "New chat",
         session_id: str | None = None,
     ) -> SessionRecord:
         sid = session_id or uuid.uuid4().hex
         now = _utc_now_iso()
-        clean_title = title.strip() or "新对话"
+        clean_title = title.strip() or "New chat"
         with self._connect() as conn:
             conn.execute(
                 """
@@ -158,7 +158,7 @@ class SQLiteSessionStore:
     def ensure_session(
         self,
         session_id: str | None,
-        default_title: str = "新对话",
+        default_title: str = "New chat",
     ) -> SessionRecord:
         if session_id:
             existing = self.get_session(session_id)
@@ -197,7 +197,7 @@ class SQLiteSessionStore:
                 """
                 UPDATE sessions
                 SET title = ?, updated_at = ?
-                WHERE id = ? AND title = '新对话'
+                WHERE id = ? AND title = 'New chat'
                 """,
                 (new_title, _utc_now_iso(), session_id),
             )

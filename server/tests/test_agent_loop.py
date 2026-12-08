@@ -1,4 +1,4 @@
-"""Agent while 循环单元测试：覆盖正常回复、工具调用、异常回填、死循环保护与鉴权错误。"""
+"""Agent loop unit tests: direct reply, tools, error backfill, max iterations, auth errors."""
 
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ async def test_direct_stop_streams_tokens_and_persists(tmp_path: Path) -> None:
     fake_llm = FakeLLMClient(
         script=[
             [
-                LLMStreamChunk(content_delta="你好，"),
-                LLMStreamChunk(content_delta="我是助手。"),
+                LLMStreamChunk(content_delta="Hello, "),
+                LLMStreamChunk(content_delta="I am your assistant."),
                 LLMStreamChunk(finish_reason="stop"),
             ]
         ]
@@ -37,26 +37,27 @@ async def test_direct_stop_streams_tokens_and_persists(tmp_path: Path) -> None:
         store=store,
     )
 
-    events = [event async for event in loop.run_turn("你好")]
+    events = [event async for event in loop.run_turn("hello")]
 
     assert isinstance(events[0], SessionEvent)
-    assert [e.delta for e in events if isinstance(e, TokenEvent)] == ["你好，", "我是助手。"]
+    assert [e.delta for e in events if isinstance(e, TokenEvent)] == [
+        "Hello, ",
+        "I am your assistant.",
+    ]
     done = events[-1]
     assert isinstance(done, DoneEvent)
     assert done.finish_reason == "stop"
     assert done.iterations == 1
 
-    # 验证历史持久化
     saved = store.get_messages(done.session_id)
     assert [(m.role, m.content) for m in saved] == [
-        ("user", "你好"),
-        ("assistant", "你好，我是助手。"),
+        ("user", "hello"),
+        ("assistant", "Hello, I am your assistant."),
     ]
 
 
 async def test_tool_call_streaming_delta_backfill_and_second_turn(tmp_path: Path) -> None:
     store = SQLiteSessionStore(tmp_path / "chat.db")
-    # 第一轮：模拟 OpenAI 流式拆片推送 tool_calls；第二轮：拿到天气结果后输出最终回复
     fake_llm = FakeLLMClient(
         script=[
             [
@@ -67,14 +68,14 @@ async def test_tool_call_streaming_delta_backfill_and_second_turn(tmp_path: Path
                 ),
                 LLMStreamChunk(
                     tool_call_deltas=[
-                        ToolCallDelta(index=0, arguments='ty": "北京"}'),
+                        ToolCallDelta(index=0, arguments='ty": "Beijing"}'),
                     ]
                 ),
                 LLMStreamChunk(finish_reason="tool_calls"),
             ],
             [
-                LLMStreamChunk(content_delta="北京目前 6°C，"),
-                LLMStreamChunk(content_delta="晴朗微风。"),
+                LLMStreamChunk(content_delta="Beijing is currently 6°C, "),
+                LLMStreamChunk(content_delta="clear and breezy."),
                 LLMStreamChunk(finish_reason="stop"),
             ],
         ]
@@ -85,7 +86,7 @@ async def test_tool_call_streaming_delta_backfill_and_second_turn(tmp_path: Path
         store=store,
     )
 
-    events = [event async for event in loop.run_turn("北京今天天气怎么样？")]
+    events = [event async for event in loop.run_turn("What's the weather in Beijing today?")]
 
     tool_calls = [e for e in events if isinstance(e, ToolCallEvent)]
     tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
@@ -95,25 +96,24 @@ async def test_tool_call_streaming_delta_backfill_and_second_turn(tmp_path: Path
     assert len(tool_calls) == 1
     assert tool_calls[0].id == "call_weather_1"
     assert tool_calls[0].name == "get_weather"
-    assert json.loads(tool_calls[0].arguments) == {"city": "北京"}
+    assert json.loads(tool_calls[0].arguments) == {"city": "Beijing"}
 
     assert len(tool_results) == 1
     assert tool_results[0].is_error is False
     parsed_result = json.loads(tool_results[0].result)
-    assert parsed_result["city"] == "北京"
+    assert parsed_result["city"] == "Beijing"
     assert parsed_result["temperature"] == 6
 
-    assert "".join(tokens) == "北京目前 6°C，晴朗微风。"
+    assert "".join(tokens) == "Beijing is currently 6°C, clear and breezy."
     assert isinstance(done, DoneEvent)
     assert done.iterations == 2
 
-    # 核心断言：第二轮传给 LLM 的 messages 必须包含完整的 assistant(tool_calls) -> tool 回填链路
     assert len(fake_llm.recorded_calls) == 2
     second_call_messages = fake_llm.recorded_calls[1]["messages"]
     assert [m["role"] for m in second_call_messages] == ["system", "user", "assistant", "tool"]
     assert second_call_messages[2]["tool_calls"][0]["id"] == "call_weather_1"
     assert second_call_messages[3]["tool_call_id"] == "call_weather_1"
-    assert "北京" in second_call_messages[3]["content"]
+    assert "Beijing" in second_call_messages[3]["content"]
 
 
 async def test_parallel_tool_calls_merged_by_index(tmp_path: Path) -> None:
@@ -123,7 +123,7 @@ async def test_parallel_tool_calls_merged_by_index(tmp_path: Path) -> None:
             [
                 LLMStreamChunk(
                     tool_call_deltas=[
-                        ToolCallDelta(index=0, id="call_0", name="get_weather", arguments='{"city":"上海"}'),
+                        ToolCallDelta(index=0, id="call_0", name="get_weather", arguments='{"city":"Shanghai"}'),
                         ToolCallDelta(index=1, id="call_1", name="calculate", arguments='{"expression":'),
                     ]
                 ),
@@ -135,7 +135,7 @@ async def test_parallel_tool_calls_merged_by_index(tmp_path: Path) -> None:
                 LLMStreamChunk(finish_reason="tool_calls"),
             ],
             [
-                LLMStreamChunk(content_delta="上海 14°C，算式结果是 84。"),
+                LLMStreamChunk(content_delta="Shanghai is 14°C; the expression evaluates to 84."),
                 LLMStreamChunk(finish_reason="stop"),
             ],
         ]
@@ -146,7 +146,7 @@ async def test_parallel_tool_calls_merged_by_index(tmp_path: Path) -> None:
         store=store,
     )
 
-    events = [event async for event in loop.run_turn("查上海天气并算 12*(3+4)")]
+    events = [event async for event in loop.run_turn("Shanghai weather and 12*(3+4)")]
 
     tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
     assert len(tool_results) == 2
@@ -160,7 +160,7 @@ async def test_tool_exception_and_bad_args_backfilled_without_crashing_loop(tmp_
     registry = build_default_registry()
 
     def exploding_tool() -> str:
-        raise RuntimeError("上游气象接口超时")
+        raise RuntimeError("upstream weather API timed out")
 
     registry.register(
         {
@@ -187,23 +187,24 @@ async def test_tool_exception_and_bad_args_backfilled_without_crashing_loop(tmp_
                 LLMStreamChunk(finish_reason="tool_calls"),
             ],
             [
-                LLMStreamChunk(content_delta="抱歉，工具调用遇到了一点问题，但我依然可以回答你。"),
+                LLMStreamChunk(
+                    content_delta="Sorry, a tool failed, but I can still reply.",
+                ),
                 LLMStreamChunk(finish_reason="stop"),
             ],
         ]
     )
     loop = AgentLoop(llm_client=fake_llm, tool_registry=registry, store=store)
 
-    events = [event async for event in loop.run_turn("测试工具异常")]
+    events = [event async for event in loop.run_turn("tool error test")]
 
     tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
     assert len(tool_results) == 3
     assert all(r.is_error for r in tool_results)
-    assert "上游气象接口超时" in tool_results[0].result
+    assert "upstream weather API timed out" in tool_results[0].result
     assert "Invalid tool arguments" in tool_results[1].result
     assert "Unknown tool" in tool_results[2].result
 
-    # 三条错误结果都作为 role="tool" 回填给了第二轮模型，模型正常收尾
     second_msgs = fake_llm.recorded_calls[1]["messages"]
     tool_msgs = [m for m in second_msgs if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in tool_msgs] == ["call_err_1", "call_err_2", "call_err_3"]
@@ -228,7 +229,7 @@ async def test_max_iterations_stops_infinite_tool_loop(tmp_path: Path) -> None:
         max_iterations=2,
     )
 
-    events = [event async for event in loop.run_turn("死循环测试")]
+    events = [event async for event in loop.run_turn("infinite loop test")]
 
     assert len(fake_llm.recorded_calls) == 2
     assert isinstance(events[-1], ErrorEvent)
@@ -237,14 +238,14 @@ async def test_max_iterations_stops_infinite_tool_loop(tmp_path: Path) -> None:
 
 async def test_missing_api_key_emits_clear_error_event(tmp_path: Path) -> None:
     store = SQLiteSessionStore(tmp_path / "chat.db")
-    fake_llm = FakeLLMClient(script=[MissingAPIKeyError("未配置 DEEPSEEK_API_KEY")])
+    fake_llm = FakeLLMClient(script=[MissingAPIKeyError("DEEPSEEK_API_KEY is not set")])
     loop = AgentLoop(
         llm_client=fake_llm,
         tool_registry=ToolRegistry(),
         store=store,
     )
 
-    events = [event async for event in loop.run_turn("你好")]
+    events = [event async for event in loop.run_turn("hello")]
 
     assert isinstance(events[-1], ErrorEvent)
     assert events[-1].code == "missing_api_key"

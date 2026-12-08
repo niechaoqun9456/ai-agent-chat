@@ -113,7 +113,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
                       height: 1.45,
                     ),
                     decoration: InputDecoration(
-                      hintText: widget.isBusy ? '正在回复中…' : '输入消息，按回车或点击发送…',
+                      hintText: widget.isBusy
+                          ? 'Waiting for reply…'
+                          : 'Type a message; press Enter or tap send…',
                       hintStyle: TextStyle(
                         color: palette.inkMuted,
                         fontSize: 14.5,
@@ -158,7 +160,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
           if (widget.showDesktopHint) ...[
             const SizedBox(height: 7),
             Text(
-              '按 Enter 发送 · 流式 SSE 输出 · 实时展示工具调用轨迹',
+              'Enter to send · SSE streaming · live tool-call trace',
               style: Theme.of(context).textTheme.labelSmall
                   ?.copyWith(color: palette.inkMuted, fontSize: 11.5),
             ),

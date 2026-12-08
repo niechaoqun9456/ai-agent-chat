@@ -34,22 +34,22 @@ class EmptyChatHint extends StatelessWidget {
     final palette = AppPalette.of(context);
     final suggestions = [
       _PromptSuggestion(
-        category: '实时天气',
-        prompt: '北京今天天气怎么样？',
+        category: 'Live weather',
+        prompt: "What's the weather in Beijing today?",
         icon: Icons.wb_sunny_outlined,
         tint: palette.warning,
         bgTint: palette.warningSoft,
       ),
       _PromptSuggestion(
-        category: '数学计算',
-        prompt: '帮我算一下 (128 + 372) * 15',
+        category: 'Math',
+        prompt: 'Calculate (128 + 372) * 15',
         icon: Icons.calculate_outlined,
         tint: palette.accent,
         bgTint: palette.accentSoft,
       ),
       _PromptSuggestion(
-        category: '多工具协作',
-        prompt: '同时查上海天气，再算 14 * 9 / 5 + 32',
+        category: 'Multi-tool',
+        prompt: 'Check Shanghai weather and compute 14 * 9 / 5 + 32',
         icon: Icons.bolt_rounded,
         tint: palette.success,
         bgTint: palette.successSoft,
@@ -95,7 +95,7 @@ class EmptyChatHint extends StatelessWidget {
               ),
               const SizedBox(height: 20),
               Text(
-                '有什么我可以帮你的？',
+                'How can I help?',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                   color: palette.ink,
@@ -105,7 +105,7 @@ class EmptyChatHint extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                '手写 Agent Loop + SSE 流式对话，实时展示工具调用过程',
+                'Hand-rolled agent loop + SSE streaming with live tool calls',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyMedium
                     ?.copyWith(color: palette.inkSecondary, height: 1.45),
@@ -141,7 +141,7 @@ class EmptyChatHint extends StatelessWidget {
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
-                            '当前后端：$baseUrl',
+                            'Backend: $baseUrl',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall

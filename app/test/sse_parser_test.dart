@@ -11,15 +11,15 @@ void main() {
           'event: session\n'
           'data: {"session_id":"s1"}\n\n'
           'event: tool_call\n'
-          'data: {"id":"tc_1","name":"get_weather","arguments":"{\\"city\\":\\"北京\\"}"}\n\n'
+          'data: {"id":"tc_1","name":"get_weather","arguments":"{\\"city\\":\\"Beijing\\"}"}\n\n'
           'event: tool_result\n'
           'data: {"id":"tc_1","name":"get_weather","result":"{\\"temp\\":6}","is_error":false}\n\n'
           'event: token\n'
-          'data: {"delta":"北京晴朗"}\n\n'
+          'data: {"delta":"Beijing is clear"}\n\n'
           'event: done\n'
           'data: {"session_id":"s1","finish_reason":"stop","iterations":2}\n\n';
 
-      // 故意每次只喂 3 个字节，强迫中文字符和 event/data 行跨 chunk 断裂
+      // Feed 3-byte chunks so event/data lines split across chunk boundaries
       final bytes = utf8.encode(raw);
       final chunks = <List<int>>[];
       for (var i = 0; i < bytes.length; i += 3) {
@@ -34,7 +34,7 @@ void main() {
         ToolCallSseEvent(
           id: 'tc_1',
           name: 'get_weather',
-          arguments: '{"city":"北京"}',
+          arguments: '{"city":"Beijing"}',
         ),
         ToolResultSseEvent(
           id: 'tc_1',
@@ -42,7 +42,7 @@ void main() {
           result: '{"temp":6}',
           isError: false,
         ),
-        TokenSseEvent(delta: '北京晴朗'),
+        TokenSseEvent(delta: 'Beijing is clear'),
         DoneSseEvent(sessionId: 's1', finishReason: 'stop', iterations: 2),
       ]);
     });

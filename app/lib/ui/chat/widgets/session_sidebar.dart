@@ -47,7 +47,7 @@ class SessionSidebar extends StatelessWidget {
               child: Row(
                 children: [
                   Text(
-                    '历史会话',
+                    'History',
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                       color: palette.inkMuted,
                       fontWeight: FontWeight.w600,
@@ -77,7 +77,7 @@ class SessionSidebar extends StatelessWidget {
                   ],
                   const Spacer(),
                   IconButton(
-                    tooltip: '刷新会话列表',
+                    tooltip: 'Refresh sessions',
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     visualDensity: VisualDensity.compact,
                     onPressed: onRefreshSessions,
@@ -166,7 +166,7 @@ class SessionSidebar extends StatelessWidget {
           ),
           if (onCollapse != null)
             IconButton(
-              tooltip: '收起侧边栏',
+              tooltip: 'Collapse sidebar',
               icon: const Icon(Icons.view_sidebar_outlined, size: 19),
               visualDensity: VisualDensity.compact,
               onPressed: onCollapse,
@@ -180,7 +180,7 @@ class SessionSidebar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
       child: Tooltip(
-        message: '新建对话',
+        message: 'New chat',
         child: SizedBox(
           width: double.infinity,
           child: Material(
@@ -209,7 +209,7 @@ class SessionSidebar extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '新建对话',
+                      'New chat',
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
                         color: state.isBusy ? palette.inkMuted : palette.ink,
                         fontWeight: FontWeight.w600,
@@ -239,7 +239,7 @@ class SessionSidebar extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '暂无历史会话',
+              'No chats yet',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: palette.inkMuted,
                 fontWeight: FontWeight.w500,
@@ -247,7 +247,7 @@ class SessionSidebar extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              '发送第一条消息后自动保存',
+              'Chats are saved after you send a message',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.labelSmall
                   ?.copyWith(color: palette.inkMuted.withValues(alpha: 0.8)),
@@ -295,7 +295,7 @@ class SessionSidebar extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '后端服务',
+                        'Backend',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: palette.inkMuted,
                           fontSize: 10.5,
@@ -318,7 +318,7 @@ class SessionSidebar extends StatelessWidget {
                 ),
                 if (!isDrawer)
                   IconButton(
-                    tooltip: '设置 API 地址',
+                    tooltip: 'API settings',
                     icon: const Icon(Icons.tune_rounded, size: 18),
                     visualDensity: VisualDensity.compact,
                     onPressed: onOpenSettings,
@@ -418,7 +418,7 @@ class _SessionItemTile extends StatelessWidget {
                   ),
                 ),
                 IconButton(
-                  tooltip: '删除会话',
+                  tooltip: 'Delete chat',
                   icon: Icon(
                     Icons.delete_outline_rounded,
                     size: 17,

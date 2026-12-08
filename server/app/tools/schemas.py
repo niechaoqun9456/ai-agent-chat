@@ -16,18 +16,18 @@ GET_WEATHER_SCHEMA: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "get_weather",
-        "description": "查询指定城市的当前天气信息（Mock 示例工具，适合演示 tool calling）。",
+        "description": "Look up current weather for a city (mock demo tool for tool calling).",
         "parameters": {
             "type": "object",
             "properties": {
                 "city": {
                     "type": "string",
-                    "description": "城市名称，例如 北京、上海、Shanghai、Tokyo。",
+                    "description": "City name, e.g. Beijing, Shanghai, Tokyo.",
                 },
                 "unit": {
                     "type": "string",
                     "enum": ["celsius", "fahrenheit"],
-                    "description": "温度单位，默认 celsius（摄氏度）。",
+                    "description": "Temperature unit; default celsius.",
                 },
             },
             "required": ["city"],
@@ -40,13 +40,13 @@ CALCULATE_SCHEMA: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "calculate",
-        "description": "精确计算基础算术表达式，支持 +、-、*、/、** 和括号。涉及精确计算时应优先调用。",
+        "description": "Evaluate basic arithmetic (+, -, *, /, **, parentheses). Prefer for exact math.",
         "parameters": {
             "type": "object",
             "properties": {
                 "expression": {
                     "type": "string",
-                    "description": "待计算的数学表达式，例如 '(12 + 8) * 3.5'。",
+                    "description": "Math expression to evaluate, e.g. '(12 + 8) * 3.5'.",
                 },
             },
             "required": ["expression"],

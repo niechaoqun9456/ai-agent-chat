@@ -11,7 +11,7 @@ class ChatSession extends Equatable {
   factory ChatSession.fromJson(Map<String, dynamic> json) {
     return ChatSession(
       id: json['id'] as String,
-      title: (json['title'] as String?) ?? '新对话',
+      title: (json['title'] as String?) ?? 'New chat',
       createdAt: (json['created_at'] as String?) ?? '',
       updatedAt: (json['updated_at'] as String?) ?? '',
     );

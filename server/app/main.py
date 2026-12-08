@@ -21,12 +21,14 @@ from app.tools.registry import ToolRegistry, build_default_registry
 
 
 class CreateSessionRequest(BaseModel):
-    title: str = Field(default="新对话", max_length=100)
+    title: str = Field(default="New chat", max_length=100)
 
 
 class ChatStreamRequest(BaseModel):
-    message: str = Field(..., min_length=1, description="用户输入的消息")
-    session_id: str | None = Field(default=None, description="可选会话 ID，不传则自动创建新会话")
+    message: str = Field(..., min_length=1, description="User message text")
+    session_id: str | None = Field(
+        default=None, description="Optional session ID; creates a new session when omitted"
+    )
 
 
 def format_sse(event_type: str, data: dict[str, Any]) -> str:
@@ -90,7 +92,7 @@ def create_app(
 
     @api.post("/api/sessions", status_code=201)
     async def create_session(body: CreateSessionRequest | None = None) -> dict[str, Any]:
-        title = body.title if body else "新对话"
+        title = body.title if body else "New chat"
         record = session_store.create_session(title=title)
         return record.to_dict()
 

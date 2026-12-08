@@ -121,7 +121,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
             color: palette.accent,
           ),
         ),
-        '正在调用 ${trace.name}…',
+        'Calling ${trace.name}…',
         palette.accentSoft.withValues(alpha: 0.55),
         palette.accentBorder,
         palette.accentSoft,
@@ -129,7 +129,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
       ),
       ToolCallStatus.completed => (
         Icon(Icons.check_rounded, size: 14, color: palette.success),
-        '已调用 ${trace.name}',
+        'Called ${trace.name}',
         palette.surfaceMuted,
         palette.border,
         palette.successSoft,
@@ -137,7 +137,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
       ),
       ToolCallStatus.failed => (
         Icon(Icons.priority_high_rounded, size: 14, color: palette.danger),
-        '工具调用失败：${trace.name}',
+        'Tool call failed: ${trace.name}',
         palette.dangerSoft.withValues(alpha: 0.75),
         palette.dangerBorder,
         palette.dangerSoft,
@@ -238,14 +238,14 @@ class _ToolCallCardState extends State<ToolCallCard> {
                   children: [
                     if (trace.arguments.isNotEmpty)
                       _PayloadBlock(
-                        label: '参数',
+                        label: 'Arguments',
                         content: _formatPayload(trace.arguments),
                         isError: false,
                       ),
                     if (trace.result != null && trace.result!.isNotEmpty) ...[
                       if (trace.arguments.isNotEmpty) const SizedBox(height: 6),
                       _PayloadBlock(
-                        label: '返回',
+                        label: 'Result',
                         content: _formatPayload(trace.result!),
                         isError: trace.status == ToolCallStatus.failed,
                         maxLines: 6,

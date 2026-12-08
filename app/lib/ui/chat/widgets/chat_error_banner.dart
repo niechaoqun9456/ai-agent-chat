@@ -54,7 +54,7 @@ class ChatErrorBanner extends StatelessWidget {
                 ),
               ),
               IconButton(
-                tooltip: '关闭',
+                tooltip: 'Dismiss',
                 icon: Icon(
                   Icons.close_rounded,
                   size: 18,
