@@ -7,10 +7,7 @@ import 'package:material_ui/material_ui.dart';
 /// 工具调用中间态卡片：运行中/失败时自动展开详情，完成后自动收起为紧凑摘要行，
 /// 点击可随时展开或折叠完整参数与返回结果。
 class ToolCallCard extends StatefulWidget {
-  const ToolCallCard({
-    required this.trace,
-    super.key,
-  });
+  const ToolCallCard({required this.trace, super.key});
 
   final ToolCallTrace trace;
 
@@ -72,7 +69,8 @@ class _ToolCallCardState extends State<ToolCallCard> {
     }
     final resMap = trace.result != null ? _tryDecodeMap(trace.result!) : null;
     if (resMap != null && resMap.isNotEmpty) {
-      if (resMap.containsKey('temperature') && resMap.containsKey('condition')) {
+      if (resMap.containsKey('temperature') &&
+          resMap.containsKey('condition')) {
         final unit = resMap['unit'] ?? '°C';
         parts.add('${resMap['temperature']}$unit · ${resMap['condition']}');
       } else if (resMap.containsKey('result')) {
@@ -101,43 +99,50 @@ class _ToolCallCardState extends State<ToolCallCard> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final trace = widget.trace;
-    final hasDetails = trace.arguments.isNotEmpty ||
+    final hasDetails =
+        trace.arguments.isNotEmpty ||
         (trace.result != null && trace.result!.isNotEmpty);
     final summary = !_expanded ? _compactSummary(trace) : null;
 
-    final (statusIcon, label, bgColor, borderColor, badgeBg, labelColor) =
-        switch (trace.status) {
+    final (
+      statusIcon,
+      label,
+      bgColor,
+      borderColor,
+      badgeBg,
+      labelColor,
+    ) = switch (trace.status) {
       ToolCallStatus.running => (
-          SizedBox(
-            width: 13,
-            height: 13,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: palette.accent,
-            ),
+        SizedBox(
+          width: 13,
+          height: 13,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: palette.accent,
           ),
-          '正在调用 ${trace.name}…',
-          palette.accentSoft.withValues(alpha: 0.55),
-          palette.accentBorder,
-          palette.accentSoft,
-          palette.accentStrong,
         ),
+        '正在调用 ${trace.name}…',
+        palette.accentSoft.withValues(alpha: 0.55),
+        palette.accentBorder,
+        palette.accentSoft,
+        palette.accentStrong,
+      ),
       ToolCallStatus.completed => (
-          Icon(Icons.check_rounded, size: 14, color: palette.success),
-          '已调用 ${trace.name}',
-          palette.surfaceMuted,
-          palette.border,
-          palette.successSoft,
-          palette.ink,
-        ),
+        Icon(Icons.check_rounded, size: 14, color: palette.success),
+        '已调用 ${trace.name}',
+        palette.surfaceMuted,
+        palette.border,
+        palette.successSoft,
+        palette.ink,
+      ),
       ToolCallStatus.failed => (
-          Icon(Icons.priority_high_rounded, size: 14, color: palette.danger),
-          '工具调用失败：${trace.name}',
-          palette.dangerSoft.withValues(alpha: 0.75),
-          palette.dangerBorder,
-          palette.dangerSoft,
-          palette.danger,
-        ),
+        Icon(Icons.priority_high_rounded, size: 14, color: palette.danger),
+        '工具调用失败：${trace.name}',
+        palette.dangerSoft.withValues(alpha: 0.75),
+        palette.dangerBorder,
+        palette.dangerSoft,
+        palette.danger,
+      ),
     };
 
     return AnimatedContainer(
@@ -155,9 +160,9 @@ class _ToolCallCardState extends State<ToolCallCard> {
           InkWell(
             onTap: hasDetails
                 ? () => setState(() {
-                      _userToggled = true;
-                      _expanded = !_expanded;
-                    })
+                    _userToggled = true;
+                    _expanded = !_expanded;
+                  })
                 : null,
             borderRadius: BorderRadius.circular(12),
             child: Padding(
@@ -184,10 +189,10 @@ class _ToolCallCardState extends State<ToolCallCard> {
                   Text(
                     label,
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: labelColor,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.1,
-                        ),
+                      color: labelColor,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.1,
+                    ),
                   ),
                   if (summary != null) ...[
                     const SizedBox(width: 8),
@@ -197,10 +202,10 @@ class _ToolCallCardState extends State<ToolCallCard> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: palette.inkMuted,
-                              fontFamily: 'monospace',
-                              fontSize: 11.5,
-                            ),
+                          color: palette.inkMuted,
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                        ),
                       ),
                     ),
                   ] else
@@ -293,10 +298,10 @@ class _PayloadBlock extends StatelessWidget {
           Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: isError ? palette.danger : palette.inkMuted,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 10.5,
-                ),
+              color: isError ? palette.danger : palette.inkMuted,
+              fontWeight: FontWeight.w600,
+              fontSize: 10.5,
+            ),
           ),
           const SizedBox(height: 3),
           Text(
@@ -304,11 +309,11 @@ class _PayloadBlock extends StatelessWidget {
             maxLines: maxLines,
             overflow: maxLines == null ? null : TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: isError ? palette.danger : palette.inkSecondary,
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                  height: 1.45,
-                ),
+              color: isError ? palette.danger : palette.inkSecondary,
+              fontFamily: 'monospace',
+              fontSize: 12,
+              height: 1.45,
+            ),
           ),
         ],
       ),

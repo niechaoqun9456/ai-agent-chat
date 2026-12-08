@@ -49,10 +49,10 @@ class SessionSidebar extends StatelessWidget {
                   Text(
                     '历史会话',
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: palette.inkMuted,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.3,
-                        ),
+                      color: palette.inkMuted,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                    ),
                   ),
                   if (state.sessions.isNotEmpty) ...[
                     const SizedBox(width: 6),
@@ -68,10 +68,10 @@ class SessionSidebar extends StatelessWidget {
                       child: Text(
                         '${state.sessions.length}',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: palette.inkSecondary,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                            ),
+                          color: palette.inkSecondary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -151,17 +151,15 @@ class SessionSidebar extends StatelessWidget {
                 Text(
                   'AI Agent Chat',
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: palette.ink,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.2,
-                      ),
+                    color: palette.ink,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                  ),
                 ),
                 Text(
                   'Tool-Calling Workspace',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: palette.inkMuted,
-                        fontSize: 11,
-                      ),
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: palette.inkMuted, fontSize: 11),
                 ),
               ],
             ),
@@ -213,10 +211,9 @@ class SessionSidebar extends StatelessWidget {
                     Text(
                       '新建对话',
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                            color:
-                                state.isBusy ? palette.inkMuted : palette.ink,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        color: state.isBusy ? palette.inkMuted : palette.ink,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -244,17 +241,16 @@ class SessionSidebar extends StatelessWidget {
             Text(
               '暂无历史会话',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: palette.inkMuted,
-                    fontWeight: FontWeight.w500,
-                  ),
+                color: palette.inkMuted,
+                fontWeight: FontWeight.w500,
+              ),
             ),
             const SizedBox(height: 2),
             Text(
               '发送第一条消息后自动保存',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: palette.inkMuted.withValues(alpha: 0.8),
-                  ),
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: palette.inkMuted.withValues(alpha: 0.8)),
             ),
           ],
         ),
@@ -301,10 +297,10 @@ class SessionSidebar extends StatelessWidget {
                       Text(
                         '后端服务',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: palette.inkMuted,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                            ),
+                          color: palette.inkMuted,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       const SizedBox(height: 1),
                       Text(
@@ -312,10 +308,10 @@ class SessionSidebar extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: palette.inkSecondary,
-                              fontFamily: 'monospace',
-                              fontSize: 11.5,
-                            ),
+                          color: palette.inkSecondary,
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                        ),
                       ),
                     ],
                   ),
@@ -415,11 +411,10 @@ class _SessionItemTile extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: selected ? palette.ink : palette.inkSecondary,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w500,
-                          fontSize: 13.5,
-                        ),
+                      color: selected ? palette.ink : palette.inkSecondary,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      fontSize: 13.5,
+                    ),
                   ),
                 ),
                 IconButton(

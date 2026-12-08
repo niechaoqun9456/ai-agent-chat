@@ -5,7 +5,7 @@ import 'package:ai_chat_app/data/chat_repository.dart';
 import 'package:ai_chat_app/main.dart';
 import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
-import 'package:ai_chat_app/ui/chat_page.dart';
+import 'package:ai_chat_app/ui/chat/chat_page.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -107,10 +107,7 @@ void main() {
       ),
     );
     when(
-      () => repository.streamChat(
-        message: '最新一条问题',
-        sessionId: 'long_session',
-      ),
+      () => repository.streamChat(message: '最新一条问题', sessionId: 'long_session'),
     ).thenAnswer((_) => controller.stream);
 
     final bloc = ChatBloc(repository: repository)
@@ -138,10 +135,7 @@ void main() {
     await tester.pump();
     expect(scrollController.offset, 0);
 
-    await tester.enterText(
-      find.byKey(const Key('chat_input_field')),
-      '最新一条问题',
-    );
+    await tester.enterText(find.byKey(const Key('chat_input_field')), '最新一条问题');
     await tester.tap(find.byKey(const Key('chat_send_button')));
     await tester.pump();
     await tester.pump();
@@ -181,10 +175,7 @@ void main() {
       ),
     ).thenAnswer(
       (_) => Stream<ChatSseEvent>.fromIterable(const [
-        ErrorSseEvent(
-          code: 'missing_api_key',
-          message: '未配置 DEEPSEEK_API_KEY',
-        ),
+        ErrorSseEvent(code: 'missing_api_key', message: '未配置 DEEPSEEK_API_KEY'),
       ]),
     );
 
@@ -264,11 +255,7 @@ void main() {
           isError: false,
         ),
         TokenSseEvent(delta: '北京目前 **6°C**，晴朗。'),
-        DoneSseEvent(
-          sessionId: 's_wide',
-          finishReason: 'stop',
-          iterations: 2,
-        ),
+        DoneSseEvent(sessionId: 's_wide', finishReason: 'stop', iterations: 2),
       ]),
     );
 
@@ -319,7 +306,8 @@ void main() {
     // 1. 流式阶段：未闭合围栏代码块语言标签不应被光标污染
     controller.add(
       const TokenSseEvent(
-        delta: '## 温度换算\n\n```python\ndef c_to_f(c):\n    return c * 9 / 5 + 32',
+        delta:
+            '## 温度换算\n\n```python\ndef c_to_f(c):\n    return c * 9 / 5 + 32',
       ),
     );
     await tester.pump();
@@ -334,7 +322,8 @@ void main() {
     // 2. 闭合代码块并追加列表、引用与表格
     controller.add(
       const TokenSseEvent(
-        delta: '\n```\n\n'
+        delta:
+            '\n```\n\n'
             '- **北京**：6°C\n'
             '- **上海**：14°C\n\n'
             '1. 先调用 `get_weather`\n'
@@ -346,13 +335,20 @@ void main() {
       ),
     );
     controller.add(
-      const DoneSseEvent(sessionId: 's_md', finishReason: 'stop', iterations: 1),
+      const DoneSseEvent(
+        sessionId: 's_md',
+        finishReason: 'stop',
+        iterations: 1,
+      ),
     );
     unawaited(controller.close());
     await tester.pumpAndSettle();
 
     expect(find.text('python'), findsOneWidget);
-    expect(find.text('def c_to_f(c):\n    return c * 9 / 5 + 32'), findsOneWidget);
+    expect(
+      find.text('def c_to_f(c):\n    return c * 9 / 5 + 32'),
+      findsOneWidget,
+    );
     expect(find.text('1.'), findsOneWidget);
     expect(find.text('2.'), findsOneWidget);
     expect(find.text('提示：结果保留一位小数。'), findsOneWidget);

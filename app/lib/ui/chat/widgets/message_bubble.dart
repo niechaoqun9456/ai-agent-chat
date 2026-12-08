@@ -1,17 +1,14 @@
 import 'dart:async';
 
 import 'package:ai_chat_app/models/chat_message.dart';
+import 'package:ai_chat_app/ui/chat/widgets/markdown/markdown_message.dart';
+import 'package:ai_chat_app/ui/chat/widgets/tool_call_card.dart';
 import 'package:ai_chat_app/ui/theme/app_theme.dart';
-import 'package:ai_chat_app/ui/widgets/markdown_message.dart';
-import 'package:ai_chat_app/ui/widgets/tool_call_card.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 class MessageBubble extends StatefulWidget {
-  const MessageBubble({
-    required this.message,
-    super.key,
-  });
+  const MessageBubble({required this.message, super.key});
 
   final ChatMessage message;
 
@@ -100,11 +97,11 @@ class _MessageBubbleState extends State<MessageBubble> {
           child: SelectableText(
             message.content,
             style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: palette.userOnBubble,
-                  fontSize: 15,
-                  height: 1.5,
-                  letterSpacing: 0.1,
-                ),
+              color: palette.userOnBubble,
+              fontSize: 15,
+              height: 1.5,
+              letterSpacing: 0.1,
+            ),
           ),
         ),
       ),
@@ -154,10 +151,10 @@ class _MessageBubbleState extends State<MessageBubble> {
                     Text(
                       'AI Agent',
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: palette.inkSecondary,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.1,
-                          ),
+                        color: palette.inkSecondary,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.1,
+                      ),
                     ),
                     if (message.isStreaming) ...[
                       const SizedBox(width: 8),
@@ -172,12 +169,12 @@ class _MessageBubbleState extends State<MessageBubble> {
                         ),
                         child: Text(
                           '流式生成中',
-                          style:
-                              Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: palette.accent,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: palette.accent,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                         ),
                       ),
                     ],
@@ -206,9 +203,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                               const SizedBox(width: 4),
                               Text(
                                 _copied ? '已复制' : '复制',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .labelSmall
+                                style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(
                                       color: _copied
                                           ? palette.success
@@ -261,9 +256,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                           const SizedBox(width: 10),
                           Text(
                             '思考中…',
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
+                            style: Theme.of(context).textTheme.bodyMedium
                                 ?.copyWith(
                                   color: palette.inkSecondary,
                                   fontWeight: FontWeight.w500,

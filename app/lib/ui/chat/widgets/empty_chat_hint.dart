@@ -1,0 +1,381 @@
+import 'package:ai_chat_app/ui/theme/app_theme.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _PromptSuggestion {
+  const _PromptSuggestion({
+    required this.category,
+    required this.prompt,
+    required this.icon,
+    required this.tint,
+    required this.bgTint,
+  });
+
+  final String category;
+  final String prompt;
+  final IconData icon;
+  final Color tint;
+  final Color bgTint;
+}
+
+class EmptyChatHint extends StatelessWidget {
+  const EmptyChatHint({
+    required this.baseUrl,
+    required this.onOpenSettings,
+    required this.onPromptTap,
+    super.key,
+  });
+
+  final String baseUrl;
+  final VoidCallback onOpenSettings;
+  final ValueChanged<String>? onPromptTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final suggestions = [
+      _PromptSuggestion(
+        category: '实时天气',
+        prompt: '北京今天天气怎么样？',
+        icon: Icons.wb_sunny_outlined,
+        tint: palette.warning,
+        bgTint: palette.warningSoft,
+      ),
+      _PromptSuggestion(
+        category: '数学计算',
+        prompt: '帮我算一下 (128 + 372) * 15',
+        icon: Icons.calculate_outlined,
+        tint: palette.accent,
+        bgTint: palette.accentSoft,
+      ),
+      _PromptSuggestion(
+        category: '多工具协作',
+        prompt: '同时查上海天气，再算 14 * 9 / 5 + 32',
+        icon: Icons.bolt_rounded,
+        tint: palette.success,
+        bgTint: palette.successSoft,
+      ),
+    ];
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 780),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 品牌徽章
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      palette.userGradientStart,
+                      palette.userGradientEnd,
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: palette.accent.withValues(alpha: 0.28),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 30,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                '有什么我可以帮你的？',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  color: palette.ink,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '手写 Agent Loop + SSE 流式对话，实时展示工具调用过程',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: palette.inkSecondary, height: 1.45),
+              ),
+              const SizedBox(height: 14),
+              // 后端地址状态胶囊
+              Material(
+                color: palette.surface,
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
+                  onTap: onOpenSettings,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: palette.success,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            '当前后端：$baseUrl',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: palette.inkSecondary,
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 13,
+                          color: palette.inkMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 28),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 600;
+                  if (wide) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i < suggestions.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 12),
+                          Expanded(
+                            child: _PromptSuggestionCard(
+                              suggestion: suggestions[i],
+                              onTap: onPromptTap == null
+                                  ? null
+                                  : () => onPromptTap!(suggestions[i].prompt),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < suggestions.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 10),
+                        _PromptSuggestionCard(
+                          suggestion: suggestions[i],
+                          compact: true,
+                          onTap: onPromptTap == null
+                              ? null
+                              : () => onPromptTap!(suggestions[i].prompt),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PromptSuggestionCard extends StatefulWidget {
+  const _PromptSuggestionCard({
+    required this.suggestion,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final _PromptSuggestion suggestion;
+  final VoidCallback? onTap;
+  final bool compact;
+
+  @override
+  State<_PromptSuggestionCard> createState() => _PromptSuggestionCardState();
+}
+
+class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final suggestion = widget.suggestion;
+
+    return Semantics(
+      button: true,
+      label: suggestion.prompt,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          constraints: widget.compact
+              ? null
+              : const BoxConstraints(minHeight: 138),
+          transform: Matrix4.translationValues(0, _hovered ? -2 : 0, 0),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: _hovered ? palette.accentBorder : palette.border,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _hovered
+                    ? palette.accent.withValues(alpha: 0.08)
+                    : palette.shadowColor,
+                blurRadius: _hovered ? 18 : 10,
+                offset: Offset(0, _hovered ? 6 : 2),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              onTap: widget.onTap,
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: EdgeInsets.all(widget.compact ? 14 : 16),
+                child: widget.compact
+                    ? Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: suggestion.bgTint,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              suggestion.icon,
+                              size: 19,
+                              color: suggestion.tint,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  suggestion.category,
+                                  style: Theme.of(context).textTheme.labelSmall
+                                      ?.copyWith(
+                                        color: palette.inkMuted,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  suggestion.prompt,
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(
+                                        color: palette.ink,
+                                        fontWeight: FontWeight.w500,
+                                        fontSize: 13.5,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 16,
+                            color: _hovered ? palette.accent : palette.inkMuted,
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: suggestion.bgTint,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                alignment: Alignment.center,
+                                child: Icon(
+                                  suggestion.icon,
+                                  size: 18,
+                                  color: suggestion.tint,
+                                ),
+                              ),
+                              const Spacer(),
+                              Icon(
+                                Icons.arrow_outward_rounded,
+                                size: 16,
+                                color: _hovered
+                                    ? palette.accent
+                                    : palette.inkMuted.withValues(alpha: 0.7),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            suggestion.category,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: palette.inkMuted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            suggestion.prompt,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: palette.ink,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.45,
+                                  fontSize: 13.5,
+                                ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

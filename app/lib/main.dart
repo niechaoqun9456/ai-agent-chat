@@ -1,7 +1,7 @@
 import 'package:ai_chat_app/bloc/chat_bloc.dart';
 import 'package:ai_chat_app/config/app_config.dart';
 import 'package:ai_chat_app/data/chat_repository.dart';
-import 'package:ai_chat_app/ui/chat_page.dart';
+import 'package:ai_chat_app/ui/chat/chat_page.dart';
 import 'package:ai_chat_app/ui/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
