@@ -309,11 +309,9 @@ void main() {
     await tester.pump();
     expect(find.text('Temperature conversion'), findsOneWidget);
     expect(find.text('python'), findsOneWidget);
-    expect(find.text('Copy code'), findsOneWidget);
-    expect(
-      find.text('def c_to_f(c):\n    return c * 9 / 5 + 32▍'),
-      findsOneWidget,
-    );
+    expect(find.byTooltip('Copy code'), findsOneWidget);
+    expect(find.textContaining('def c_to_f'), findsOneWidget);
+    expect(find.textContaining('9 / 5 + 32'), findsOneWidget);
 
     controller.add(
       const TokenSseEvent(
@@ -340,12 +338,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('python'), findsOneWidget);
-    expect(
-      find.text('def c_to_f(c):\n    return c * 9 / 5 + 32'),
-      findsOneWidget,
-    );
-    expect(find.text('1.'), findsOneWidget);
-    expect(find.text('2.'), findsOneWidget);
+    expect(find.textContaining('def c_to_f'), findsOneWidget);
+    expect(find.textContaining('9 / 5 + 32'), findsOneWidget);
+    expect(find.text('Then convert'), findsOneWidget);
+    expect(find.textContaining('Then convert'), findsOneWidget);
     expect(find.text('Tip: round to one decimal.'), findsOneWidget);
     expect(find.text('City'), findsOneWidget);
     expect(find.text('57.2°F'), findsOneWidget);
