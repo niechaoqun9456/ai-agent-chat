@@ -18,7 +18,11 @@ app/.packages
 app/pubspec.lock
 
 # Workspace / IDE
-.amp/
 .DS_Store
 .idea/
 .vscode/
+
+# Amp：只保留部署配置，其余（portals 等运行时产物）不提交
+.amp/*
+!.amp/box.yaml
+!.amp/box-deploy.json

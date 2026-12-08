@@ -1,0 +1,13 @@
+build: >-
+  python3 -m pip install --quiet --disable-pip-version-check
+  --target lib --platform manylinux2014_x86_64 --implementation cp
+  --python-version 3.12 --only-binary=:all:
+  'fastapi>=0.115.0' 'uvicorn>=0.32.0' 'openai>=1.55.0'
+  'pydantic>=2.9.0' 'python-dotenv>=1.0.0'
+source: false
+artifacts: [app, run.py, lib]
+services:
+  api:
+    command: python3 run.py
+    env:
+      PYTHONPATH: lib
