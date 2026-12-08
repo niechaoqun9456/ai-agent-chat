@@ -1,0 +1,9 @@
+build: >-
+  $HOME/flutter/bin/flutter pub get &&
+  $HOME/flutter/bin/flutter build web --release
+  --dart-define=API_BASE_URL=https://ai-agent-chat-server--ncq.onamp.dev
+source: false
+artifacts: [build/web, static-server.mjs]
+services:
+  web:
+    command: node static-server.mjs build/web
