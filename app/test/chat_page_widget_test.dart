@@ -238,4 +238,125 @@ void main() {
     expect(find.text('后端 API 地址'), findsNothing);
     expect(find.textContaining('http://10.0.2.2:8000'), findsOneWidget);
   });
+
+  testWidgets('宽屏展示常驻侧边栏，且可折叠展开工具调用卡片详情', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    when(
+      () => repository.streamChat(
+        message: '北京今天天气怎么样？',
+        sessionId: any(named: 'sessionId'),
+      ),
+    ).thenAnswer(
+      (_) => Stream<ChatSseEvent>.fromIterable(const [
+        SessionSseEvent(sessionId: 's_wide'),
+        ToolCallSseEvent(
+          id: 'tc_wide',
+          name: 'get_weather',
+          arguments: '{"city":"北京"}',
+        ),
+        ToolResultSseEvent(
+          id: 'tc_wide',
+          name: 'get_weather',
+          result: '{"city":"北京","temperature":6,"condition":"晴朗"}',
+          isError: false,
+        ),
+        TokenSseEvent(delta: '北京目前 **6°C**，晴朗。'),
+        DoneSseEvent(
+          sessionId: 's_wide',
+          finishReason: 'stop',
+          iterations: 2,
+        ),
+      ]),
+    );
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+    await tester.pumpAndSettle();
+
+    // 宽屏下历史会话侧边栏常驻可见
+    expect(find.text('历史会话'), findsOneWidget);
+    expect(find.byTooltip('设置 API 地址'), findsOneWidget);
+    expect(find.byTooltip('新建对话'), findsOneWidget);
+
+    // 点击推荐卡片触发对话
+    await tester.tap(find.text('北京今天天气怎么样？'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已调用 get_weather'), findsOneWidget);
+    // 完成后默认收起详情并展示精简摘要；点击后可展开查看 JSON 详情
+    await tester.tap(find.text('已调用 get_weather'));
+    await tester.pumpAndSettle();
+    expect(find.text('参数'), findsOneWidget);
+    expect(find.text('返回'), findsOneWidget);
+  });
+
+  testWidgets('助手回复支持流式未闭合代码块与完整 Markdown（标题、列表、引用、表格）', (tester) async {
+    final controller = StreamController<ChatSseEvent>();
+    addTearDown(() => unawaited(controller.close()));
+
+    when(
+      () => repository.streamChat(
+        message: '给我写个温度转换示例',
+        sessionId: any(named: 'sessionId'),
+      ),
+    ).thenAnswer((_) => controller.stream);
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('chat_input_field')),
+      '给我写个温度转换示例',
+    );
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pump();
+
+    // 1. 流式阶段：未闭合围栏代码块语言标签不应被光标污染
+    controller.add(
+      const TokenSseEvent(
+        delta: '## 温度换算\n\n```python\ndef c_to_f(c):\n    return c * 9 / 5 + 32',
+      ),
+    );
+    await tester.pump();
+    expect(find.text('温度换算'), findsOneWidget);
+    expect(find.text('python'), findsOneWidget);
+    expect(find.text('复制代码'), findsOneWidget);
+    expect(
+      find.text('def c_to_f(c):\n    return c * 9 / 5 + 32▍'),
+      findsOneWidget,
+    );
+
+    // 2. 闭合代码块并追加列表、引用与表格
+    controller.add(
+      const TokenSseEvent(
+        delta: '\n```\n\n'
+            '- **北京**：6°C\n'
+            '- **上海**：14°C\n\n'
+            '1. 先调用 `get_weather`\n'
+            '2. 再执行换算\n\n'
+            '> 提示：结果保留一位小数。\n\n'
+            '| 城市 | 华氏度 |\n'
+            '| --- | --- |\n'
+            '| 上海 | 57.2°F |',
+      ),
+    );
+    controller.add(
+      const DoneSseEvent(sessionId: 's_md', finishReason: 'stop', iterations: 1),
+    );
+    unawaited(controller.close());
+    await tester.pumpAndSettle();
+
+    expect(find.text('python'), findsOneWidget);
+    expect(find.text('def c_to_f(c):\n    return c * 9 / 5 + 32'), findsOneWidget);
+    expect(find.text('1.'), findsOneWidget);
+    expect(find.text('2.'), findsOneWidget);
+    expect(find.text('提示：结果保留一位小数。'), findsOneWidget);
+    expect(find.text('城市'), findsOneWidget);
+    expect(find.text('57.2°F'), findsOneWidget);
+  });
 }

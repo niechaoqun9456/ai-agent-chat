@@ -2,6 +2,7 @@ import 'package:ai_chat_app/bloc/chat_bloc.dart';
 import 'package:ai_chat_app/config/app_config.dart';
 import 'package:ai_chat_app/data/chat_repository.dart';
 import 'package:ai_chat_app/ui/chat_page.dart';
+import 'package:ai_chat_app/ui/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -35,10 +36,9 @@ class AiChatApp extends StatelessWidget {
         child: MaterialApp(
           title: 'AI Agent Chat',
           debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB)),
-            useMaterial3: true,
-          ),
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: ThemeMode.system,
           home: const ChatPage(),
         ),
       ),
