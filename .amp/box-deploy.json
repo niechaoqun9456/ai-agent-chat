@@ -1,0 +1,14 @@
+{
+  "targets": {
+    "server": {
+      "on": "ncq/ai-agent-chat",
+      "name": "ai-agent-chat-server",
+      "root": "server"
+    },
+    "app": {
+      "on": "ncq/ai-agent-chat",
+      "name": "ai-agent-chat-web",
+      "root": "app"
+    }
+  }
+}
