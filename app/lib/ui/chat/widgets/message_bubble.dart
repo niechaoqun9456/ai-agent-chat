@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:ai_chat_app/models/chat_message.dart';
-import 'package:ai_chat_app/ui/chat/widgets/markdown/markdown_message.dart';
+import 'package:ai_chat_app/ui/chat/widgets/markdown_message.dart';
 import 'package:ai_chat_app/ui/chat/widgets/tool_call_card.dart';
 import 'package:ai_chat_app/ui/theme/app_theme.dart';
 import 'package:flutter/services.dart';
