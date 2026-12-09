@@ -63,6 +63,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
   void _toggleMenu() {
     if (widget.isBusy || widget.onReasoningEffortChanged == null) return;
+    Tooltip.dismissAllToolTips();
     if (_menuOpen) {
       _closeMenu();
     } else {
@@ -287,7 +288,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
       child: CompositedTransformTarget(
         link: _effortLink,
         child: Tooltip(
-          message: 'Reasoning effort',
+          message: _menuOpen ? '' : 'Reasoning effort',
           child: Semantics(
             button: true,
             label: 'Reasoning effort ${effort.pillLabel}',
