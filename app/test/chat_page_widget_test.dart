@@ -255,7 +255,7 @@ void main() {
           result: '{"city":"Beijing","temperature":6,"condition":"Clear"}',
           isError: false,
         ),
-        const TokenSseEvent(delta: 'Beijing is currently **6°C**, clear.'),
+        TokenSseEvent(delta: 'Beijing is currently **6°C**, clear.'),
         DoneSseEvent(sessionId: 's_wide', finishReason: 'stop', iterations: 2),
       ]),
     );

@@ -20,6 +20,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.accentStrong,
     required this.accentSoft,
     required this.accentBorder,
+    required this.interactionHover,
+    required this.interactionPressed,
     required this.userGradientStart,
     required this.userGradientEnd,
     required this.userOnBubble,
@@ -49,6 +51,14 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color accentStrong;
   final Color accentSoft;
   final Color accentBorder;
+
+  /// Translucent accent overlays for hover and press feedback.
+  ///
+  /// These are separate from [accentSoft] because that token is opaque in light
+  /// mode but already low-alpha in dark mode; reusing it with `withValues(alpha:)`
+  /// replaces its alpha and turns dark surfaces into saturated indigo slabs.
+  final Color interactionHover;
+  final Color interactionPressed;
   final Color userGradientStart;
   final Color userGradientEnd;
   final Color userOnBubble;
@@ -78,6 +88,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
     accentStrong: Color(0xFF3349D6),
     accentSoft: Color(0xFFEEF2FF),
     accentBorder: Color(0xFFC7D2FE),
+    interactionHover: Color(0x0F4361EE),
+    interactionPressed: Color(0x1A4361EE),
     userGradientStart: Color(0xFF4F6DF5),
     userGradientEnd: Color(0xFF3A52D9),
     userOnBubble: Color(0xFFFFFFFF),
@@ -108,6 +120,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
     accentStrong: Color(0xFF859BFF),
     accentSoft: Color(0x246B85FF),
     accentBorder: Color(0x556B85FF),
+    interactionHover: Color(0x1A6B85FF),
+    interactionPressed: Color(0x2E6B85FF),
     userGradientStart: Color(0xFF5570F6),
     userGradientEnd: Color(0xFF3D55DC),
     userOnBubble: Color(0xFFFFFFFF),
@@ -145,6 +159,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color? accentStrong,
     Color? accentSoft,
     Color? accentBorder,
+    Color? interactionHover,
+    Color? interactionPressed,
     Color? userGradientStart,
     Color? userGradientEnd,
     Color? userOnBubble,
@@ -174,6 +190,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
       accentStrong: accentStrong ?? this.accentStrong,
       accentSoft: accentSoft ?? this.accentSoft,
       accentBorder: accentBorder ?? this.accentBorder,
+      interactionHover: interactionHover ?? this.interactionHover,
+      interactionPressed: interactionPressed ?? this.interactionPressed,
       userGradientStart: userGradientStart ?? this.userGradientStart,
       userGradientEnd: userGradientEnd ?? this.userGradientEnd,
       userOnBubble: userOnBubble ?? this.userOnBubble,
@@ -208,6 +226,16 @@ class AppPalette extends ThemeExtension<AppPalette> {
       accentStrong: Color.lerp(accentStrong, other.accentStrong, t)!,
       accentSoft: Color.lerp(accentSoft, other.accentSoft, t)!,
       accentBorder: Color.lerp(accentBorder, other.accentBorder, t)!,
+      interactionHover: Color.lerp(
+        interactionHover,
+        other.interactionHover,
+        t,
+      )!,
+      interactionPressed: Color.lerp(
+        interactionPressed,
+        other.interactionPressed,
+        t,
+      )!,
       userGradientStart:
           Color.lerp(userGradientStart, other.userGradientStart, t)!,
       userGradientEnd: Color.lerp(userGradientEnd, other.userGradientEnd, t)!,
@@ -255,11 +283,9 @@ class AppTheme {
       brightness: brightness,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: palette.canvas,
-      hoverColor: palette.accentSoft.withValues(
-        alpha: brightness == Brightness.light ? 0.55 : 0.45,
-      ),
-      focusColor: palette.accentSoft.withValues(alpha: 0.65),
-      highlightColor: palette.accentSoft.withValues(alpha: 0.75),
+      hoverColor: palette.interactionHover,
+      focusColor: palette.interactionHover,
+      highlightColor: palette.interactionPressed,
       splashColor: palette.accent.withValues(alpha: 0.08),
       extensions: [palette],
       appBarTheme: AppBarTheme(

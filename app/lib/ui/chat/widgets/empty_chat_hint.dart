@@ -278,7 +278,7 @@ class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
               // 方案 1：悬停/聚焦保持纯白表面与靛蓝描边，不叠默认灰蒙层
               hoverColor: Colors.transparent,
               focusColor: Colors.transparent,
-              highlightColor: palette.accentSoft.withValues(alpha: 0.55),
+              highlightColor: palette.interactionPressed,
               splashColor: palette.accent.withValues(alpha: 0.08),
               child: Padding(
                 padding: EdgeInsets.all(widget.compact ? 14 : 16),

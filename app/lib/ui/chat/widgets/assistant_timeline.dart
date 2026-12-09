@@ -358,9 +358,7 @@ class _ThinkingNodeState extends State<_ThinkingNode> {
             margin: const EdgeInsets.only(top: 5, bottom: 2),
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
             decoration: BoxDecoration(
-              color: block.isStreaming
-                  ? palette.accentSoft.withValues(alpha: 0.6)
-                  : palette.surfaceMuted,
+              color: block.isStreaming ? palette.accentSoft : palette.surfaceMuted,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: block.isStreaming ? palette.accentBorder : palette.border,

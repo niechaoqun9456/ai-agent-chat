@@ -301,7 +301,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   key: const Key('reasoning_effort_button'),
                   onTap: enabled ? _toggleMenu : null,
                   borderRadius: BorderRadius.circular(999),
-                  hoverColor: palette.accentSoft.withValues(alpha: 0.7),
+                  hoverColor: palette.interactionHover,
                   splashColor: palette.accent.withValues(alpha: 0.1),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
@@ -381,11 +381,9 @@ class _EffortMenuOption extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(10),
-          hoverColor: selected
-              ? palette.accentSoft
-              : palette.accentSoft.withValues(alpha: 0.55),
-          focusColor: palette.accentSoft.withValues(alpha: 0.65),
-          highlightColor: palette.accentSoft.withValues(alpha: 0.75),
+          hoverColor: selected ? palette.accentSoft : palette.interactionHover,
+          focusColor: palette.interactionHover,
+          highlightColor: palette.interactionPressed,
           splashColor: palette.accent.withValues(alpha: 0.08),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
