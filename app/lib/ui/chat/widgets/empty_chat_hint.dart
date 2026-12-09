@@ -227,6 +227,9 @@ class _PromptSuggestionCard extends StatefulWidget {
 
 class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
   bool _hovered = false;
+  bool _focused = false;
+
+  bool get _active => _hovered || _focused;
 
   @override
   Widget build(BuildContext context) {
@@ -245,20 +248,23 @@ class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
           constraints: widget.compact
               ? null
               : const BoxConstraints(minHeight: 138),
-          transform: Matrix4.translationValues(0, _hovered ? -2 : 0, 0),
+          transform: Matrix4.translationValues(0, _active ? -2 : 0, 0),
           decoration: BoxDecoration(
             color: palette.surface,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: _hovered ? palette.accentBorder : palette.border,
+              color: _active
+                  ? palette.accent.withValues(alpha: 0.65)
+                  : palette.border,
+              width: _active ? 1.5 : 1,
             ),
             boxShadow: [
               BoxShadow(
-                color: _hovered
-                    ? palette.accent.withValues(alpha: 0.08)
+                color: _active
+                    ? palette.accent.withValues(alpha: 0.14)
                     : palette.shadowColor,
-                blurRadius: _hovered ? 18 : 10,
-                offset: Offset(0, _hovered ? 6 : 2),
+                blurRadius: _active ? 22 : 10,
+                offset: Offset(0, _active ? 8 : 2),
               ),
             ],
           ),
@@ -267,7 +273,13 @@ class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
             borderRadius: BorderRadius.circular(16),
             child: InkWell(
               onTap: widget.onTap,
+              onFocusChange: (focused) => setState(() => _focused = focused),
               borderRadius: BorderRadius.circular(16),
+              // 方案 1：悬停/聚焦保持纯白表面与靛蓝描边，不叠默认灰蒙层
+              hoverColor: Colors.transparent,
+              focusColor: Colors.transparent,
+              highlightColor: palette.accentSoft.withValues(alpha: 0.55),
+              splashColor: palette.accent.withValues(alpha: 0.08),
               child: Padding(
                 padding: EdgeInsets.all(widget.compact ? 14 : 16),
                 child: widget.compact
@@ -316,7 +328,7 @@ class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
                           Icon(
                             Icons.arrow_forward_rounded,
                             size: 16,
-                            color: _hovered ? palette.accent : palette.inkMuted,
+                            color: _active ? palette.accent : palette.inkMuted,
                           ),
                         ],
                       )
@@ -343,7 +355,7 @@ class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
                               Icon(
                                 Icons.arrow_outward_rounded,
                                 size: 16,
-                                color: _hovered
+                                color: _active
                                     ? palette.accent
                                     : palette.inkMuted.withValues(alpha: 0.7),
                               ),

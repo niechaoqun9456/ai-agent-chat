@@ -26,8 +26,11 @@ class ChatInputBar extends StatefulWidget {
 
 class _ChatInputBarState extends State<ChatInputBar> {
   final FocusNode _focusNode = FocusNode();
+  final LayerLink _effortLink = LayerLink();
+  final OverlayPortalController _menuController = OverlayPortalController();
   bool _isFocused = false;
   bool _hasText = false;
+  bool _menuOpen = false;
 
   @override
   void initState() {
@@ -45,6 +48,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
       widget.controller.addListener(_onTextChanged);
       _hasText = widget.controller.text.trim().isNotEmpty;
     }
+    if (widget.isBusy && _menuOpen) {
+      _closeMenu();
+    }
   }
 
   @override
@@ -53,6 +59,29 @@ class _ChatInputBarState extends State<ChatInputBar> {
     widget.controller.removeListener(_onTextChanged);
     _focusNode.dispose();
     super.dispose();
+  }
+
+  void _toggleMenu() {
+    if (widget.isBusy || widget.onReasoningEffortChanged == null) return;
+    if (_menuOpen) {
+      _closeMenu();
+    } else {
+      _menuController.show();
+      setState(() => _menuOpen = true);
+    }
+  }
+
+  void _closeMenu() {
+    if (!_menuOpen) return;
+    _menuController.hide();
+    if (mounted) {
+      setState(() => _menuOpen = false);
+    }
+  }
+
+  void _selectEffort(ReasoningEffort selected) {
+    _closeMenu();
+    widget.onReasoningEffortChanged?.call(selected);
   }
 
   void _onFocusChanged() {
@@ -188,32 +217,183 @@ class _ChatInputBarState extends State<ChatInputBar> {
     ReasoningEffort effort,
     bool thinkingOn,
   ) {
-    final pillBg = thinkingOn ? palette.accentSoft : palette.surfaceMuted;
+    final pillBg = thinkingOn ? palette.accentSoft : palette.surface;
     final pillBorder = thinkingOn ? palette.accentBorder : palette.borderStrong;
     final pillFg = thinkingOn ? palette.accentStrong : palette.inkSecondary;
+    final enabled = !widget.isBusy && widget.onReasoningEffortChanged != null;
 
-    return PopupMenuButton<ReasoningEffort>(
-      key: const Key('reasoning_effort_button'),
-      enabled: !widget.isBusy && widget.onReasoningEffortChanged != null,
-      tooltip: 'Reasoning effort',
-      initialValue: effort,
-      position: PopupMenuPosition.over,
-      offset: const Offset(0, -8),
-      color: palette.surface,
-      surfaceTintColor: Colors.transparent,
-      elevation: 6,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: palette.borderStrong),
+    return OverlayPortal(
+      controller: _menuController,
+      overlayChildBuilder: (overlayContext) {
+        final screenWidth = MediaQuery.sizeOf(overlayContext).width;
+        final menuWidth = (screenWidth - 32).clamp(240.0, 292.0);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeMenu,
+                child: const SizedBox.expand(),
+              ),
+            ),
+            CompositedTransformFollower(
+              link: _effortLink,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.topLeft,
+              followerAnchor: Alignment.bottomLeft,
+              // 始终向上抬起 10px，确保底部 Think 胶囊完整可见不被遮挡
+              offset: const Offset(0, -10),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  key: const Key('reasoning_effort_menu'),
+                  width: menuWidth,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: palette.borderStrong),
+                    boxShadow: [
+                      BoxShadow(
+                        color: palette.shadowColor.withValues(alpha: 0.14),
+                        blurRadius: 24,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < ReasoningEffort.values.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 2),
+                        _EffortMenuOption(
+                          key: Key(
+                            'reasoning_effort_${ReasoningEffort.values[i].name}',
+                          ),
+                          option: ReasoningEffort.values[i],
+                          selected: ReasoningEffort.values[i] == effort,
+                          onTap: () => _selectEffort(ReasoningEffort.values[i]),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      child: CompositedTransformTarget(
+        link: _effortLink,
+        child: Tooltip(
+          message: 'Reasoning effort',
+          child: Semantics(
+            button: true,
+            label: 'Reasoning effort ${effort.pillLabel}',
+            child: Opacity(
+              opacity: widget.isBusy ? 0.55 : 1,
+              child: Material(
+                color: pillBg,
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
+                  key: const Key('reasoning_effort_button'),
+                  onTap: enabled ? _toggleMenu : null,
+                  borderRadius: BorderRadius.circular(999),
+                  hoverColor: palette.accentSoft.withValues(alpha: 0.7),
+                  splashColor: palette.accent.withValues(alpha: 0.1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: _menuOpen ? palette.accent : pillBorder,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.psychology_outlined,
+                          size: 15,
+                          color: pillFg,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          effort.pillLabel,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: pillFg,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                              ),
+                        ),
+                        const SizedBox(width: 3),
+                        AnimatedRotation(
+                          turns: _menuOpen ? 0.5 : 0,
+                          duration: const Duration(milliseconds: 160),
+                          child: Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 16,
+                            color: pillFg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
-      constraints: const BoxConstraints(minWidth: 268, maxWidth: 300),
-      onSelected: (selected) => widget.onReasoningEffortChanged?.call(selected),
-      itemBuilder: (context) => [
-        for (final option in ReasoningEffort.values)
-          PopupMenuItem<ReasoningEffort>(
-            key: Key('reasoning_effort_${option.name}'),
-            value: option,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    );
+  }
+}
+
+class _EffortMenuOption extends StatelessWidget {
+  const _EffortMenuOption({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+
+  final ReasoningEffort option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${option.label} ${option.description}',
+      child: Material(
+        color: selected ? palette.accentSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          hoverColor: selected
+              ? palette.accentSoft
+              : palette.accentSoft.withValues(alpha: 0.55),
+          focusColor: palette.accentSoft.withValues(alpha: 0.65),
+          highlightColor: palette.accentSoft.withValues(alpha: 0.75),
+          splashColor: palette.accent.withValues(alpha: 0.08),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: selected ? palette.accentBorder : Colors.transparent,
+              ),
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -224,9 +404,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                       Text(
                         option.label,
                         style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: option == effort
-                              ? palette.accentStrong
-                              : palette.ink,
+                          color: selected ? palette.accentStrong : palette.ink,
                           fontWeight: FontWeight.w600,
                           fontSize: 13,
                         ),
@@ -235,14 +413,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
                       Text(
                         option.description,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: palette.inkMuted,
+                          color: selected
+                              ? palette.inkSecondary
+                              : palette.inkMuted,
                           fontSize: 11.5,
                         ),
                       ),
                     ],
                   ),
                 ),
-                if (option == effort) ...[
+                if (selected) ...[
                   const SizedBox(width: 8),
                   Icon(
                     Icons.check_rounded,
@@ -252,41 +432,6 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 ],
               ],
             ),
-          ),
-      ],
-      child: Opacity(
-        opacity: widget.isBusy ? 0.55 : 1,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: pillBg,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: pillBorder),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.psychology_outlined,
-                size: 15,
-                color: pillFg,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                effort.pillLabel,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: pillFg,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(width: 3),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 16,
-                color: pillFg,
-              ),
-            ],
           ),
         ),
       ),

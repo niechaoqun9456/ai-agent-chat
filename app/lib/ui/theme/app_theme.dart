@@ -255,6 +255,12 @@ class AppTheme {
       brightness: brightness,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: palette.canvas,
+      hoverColor: palette.accentSoft.withValues(
+        alpha: brightness == Brightness.light ? 0.55 : 0.45,
+      ),
+      focusColor: palette.accentSoft.withValues(alpha: 0.65),
+      highlightColor: palette.accentSoft.withValues(alpha: 0.75),
+      splashColor: palette.accent.withValues(alpha: 0.08),
       extensions: [palette],
       appBarTheme: AppBarTheme(
         backgroundColor: palette.canvas,

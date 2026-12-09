@@ -453,8 +453,18 @@ void main() {
 
     await tester.tap(find.byKey(const Key('reasoning_effort_button')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reasoning_effort_menu')), findsOneWidget);
     expect(find.byKey(const Key('reasoning_effort_off')), findsOneWidget);
     expect(find.byKey(const Key('reasoning_effort_max')), findsOneWidget);
+
+    // Popup menu must open cleanly above the Think pill without overlapping it.
+    final pillRect = tester.getRect(
+      find.byKey(const Key('reasoning_effort_button')),
+    );
+    final menuRect = tester.getRect(
+      find.byKey(const Key('reasoning_effort_menu')),
+    );
+    expect(menuRect.bottom, lessThanOrEqualTo(pillRect.top - 8));
 
     await tester.tap(find.byKey(const Key('reasoning_effort_off')));
     await tester.pumpAndSettle();
