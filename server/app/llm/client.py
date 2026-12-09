@@ -56,6 +56,9 @@ class LLMClient(Protocol):
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        thinking_enabled: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         """以流式方式请求一次模型补全，逐片产出文本或 tool_call 增量。"""
         ...

@@ -203,6 +203,9 @@ class _ChatPageState extends State<ChatPage> {
                     controller: _inputController,
                     isBusy: state.isBusy,
                     showDesktopHint: isDesktop,
+                    reasoningEffort: state.reasoningEffort,
+                    onReasoningEffortChanged: (effort) =>
+                        bloc.add(ChatReasoningEffortChanged(effort)),
                     onSend: _sendCurrentInput,
                   ),
                 ),

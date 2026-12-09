@@ -140,3 +140,40 @@ def test_sessions_crud_endpoints(tmp_path: Path) -> None:
 
     missing = client.get(f"/api/sessions/{sid}/messages")
     assert missing.status_code == 404
+
+
+def test_chat_stream_per_request_thinking_and_effort_override(tmp_path: Path) -> None:
+    fake_llm = FakeLLMClient(
+        script=[
+            [LLMStreamChunk(content_delta="Quick reply."), LLMStreamChunk(finish_reason="stop")],
+            [
+                LLMStreamChunk(reasoning_delta="Deep check."),
+                LLMStreamChunk(content_delta="Max reply."),
+                LLMStreamChunk(finish_reason="stop"),
+            ],
+        ]
+    )
+    app = create_app(
+        llm_client=fake_llm,
+        store=SQLiteSessionStore(tmp_path / "override.db"),
+    )
+    client = TestClient(app)
+
+    r1 = client.post("/api/chat/stream", json={"message": "hi", "thinking": False})
+    assert r1.status_code == 200
+    assert fake_llm.recorded_calls[0]["thinking_enabled"] is False
+    assert fake_llm.recorded_calls[0]["reasoning_effort"] is None
+
+    r2 = client.post(
+        "/api/chat/stream",
+        json={"message": "hard math", "thinking": True, "reasoning_effort": "max"},
+    )
+    assert r2.status_code == 200
+    assert fake_llm.recorded_calls[1]["thinking_enabled"] is True
+    assert fake_llm.recorded_calls[1]["reasoning_effort"] == "max"
+
+    r_bad = client.post(
+        "/api/chat/stream",
+        json={"message": "invalid", "reasoning_effort": "turbo"},
+    )
+    assert r_bad.status_code == 422

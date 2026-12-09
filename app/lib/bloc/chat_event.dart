@@ -61,3 +61,13 @@ final class ChatBaseUrlUpdated extends ChatEvent {
 final class ChatErrorDismissed extends ChatEvent {
   const ChatErrorDismissed();
 }
+
+/// 切换下一轮发送使用的推理档位（Off / Low / High / Max）。
+final class ChatReasoningEffortChanged extends ChatEvent {
+  const ChatReasoningEffortChanged(this.effort);
+
+  final ReasoningEffort effort;
+
+  @override
+  List<Object?> get props => [effort];
+}

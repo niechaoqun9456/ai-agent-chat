@@ -5,6 +5,7 @@ import 'package:ai_chat_app/data/chat_repository.dart';
 import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_session.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
+import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -248,6 +249,41 @@ void main() {
     );
 
     blocTest<ChatBloc, ChatState>(
+      'updates reasoning effort and forwards it to streamChat',
+      build: () {
+        when(
+          () => repository.streamChat(
+            message: 'hard problem',
+            sessionId: null,
+            reasoningEffort: ReasoningEffort.max,
+          ),
+        ).thenAnswer(
+          (_) => Stream<ChatSseEvent>.fromIterable(const [
+            TokenSseEvent(delta: 'Solved.'),
+            DoneSseEvent(sessionId: 's_max', finishReason: 'stop', iterations: 1),
+          ]),
+        );
+        return ChatBloc(repository: repository);
+      },
+      act: (bloc) {
+        bloc
+          ..add(const ChatReasoningEffortChanged(ReasoningEffort.max))
+          ..add(const ChatMessageSent('hard problem'));
+      },
+      verify: (bloc) {
+        expect(bloc.state.reasoningEffort, ReasoningEffort.max);
+        expect(bloc.state.messages.last.content, 'Solved.');
+        verify(
+          () => repository.streamChat(
+            message: 'hard problem',
+            sessionId: null,
+            reasoningEffort: ReasoningEffort.max,
+          ),
+        ).called(1);
+      },
+    );
+
+    blocTest<ChatBloc, ChatState>(
       'loads session list',
       build: () {
         when(() => repository.listSessions()).thenAnswer(
@@ -362,6 +398,37 @@ void main() {
           'Shanghai is 22°C and sunny.',
         ),
       );
+    });
+
+    test('streamChat sends thinking and reasoning_effort payload per effort choice', () async {
+      final capturedBodies = <Map<String, dynamic>>[];
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        final rawBody = await bodyStream.bytesToString();
+        capturedBodies.add(jsonDecode(rawBody) as Map<String, dynamic>);
+        const sse = 'event: done\ndata: {"session_id":"s1","finish_reason":"stop","iterations":1}\n\n';
+        return http.StreamedResponse(
+          Stream.value(utf8.encode(sse)),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        );
+      });
+
+      final repo = HttpChatRepository(
+        baseUrl: 'http://127.0.0.1:8000',
+        httpClient: mockClient,
+      );
+
+      await repo
+          .streamChat(message: 'quick', reasoningEffort: ReasoningEffort.off)
+          .toList();
+      await repo
+          .streamChat(message: 'deep', reasoningEffort: ReasoningEffort.max)
+          .toList();
+
+      expect(capturedBodies[0]['thinking'], false);
+      expect(capturedBodies[0].containsKey('reasoning_effort'), isFalse);
+      expect(capturedBodies[1]['thinking'], true);
+      expect(capturedBodies[1]['reasoning_effort'], 'max');
     });
   });
 }

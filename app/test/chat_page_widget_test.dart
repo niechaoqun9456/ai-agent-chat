@@ -5,6 +5,7 @@ import 'package:ai_chat_app/data/chat_repository.dart';
 import 'package:ai_chat_app/main.dart';
 import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
+import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:ai_chat_app/ui/chat/chat_page.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -426,5 +427,50 @@ void main() {
     await tester.tap(find.textContaining('Thought ·').first);
     await tester.pumpAndSettle();
     expect(find.text('Query Shanghai and Tokyo first.'), findsWidgets);
+  });
+
+  testWidgets('composer reasoning effort pill switches effort and sends selected level',
+      (tester) async {
+    when(
+      () => repository.streamChat(
+        message: 'Quick ping',
+        sessionId: any(named: 'sessionId'),
+        reasoningEffort: ReasoningEffort.off,
+      ),
+    ).thenAnswer(
+      (_) => Stream<ChatSseEvent>.fromIterable(const [
+        TokenSseEvent(delta: 'Pong!'),
+        DoneSseEvent(sessionId: 's_off', finishReason: 'stop', iterations: 1),
+      ]),
+    );
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Think · High'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('reasoning_effort_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reasoning_effort_off')), findsOneWidget);
+    expect(find.byKey(const Key('reasoning_effort_max')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('reasoning_effort_off')));
+    await tester.pumpAndSettle();
+    expect(find.text('Thinking: Off'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('chat_input_field')), 'Quick ping');
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pong!'), findsOneWidget);
+    verify(
+      () => repository.streamChat(
+        message: 'Quick ping',
+        sessionId: null,
+        reasoningEffort: ReasoningEffort.off,
+      ),
+    ).called(1);
   });
 }

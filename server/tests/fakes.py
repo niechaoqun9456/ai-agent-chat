@@ -20,12 +20,17 @@ class FakeLLMClient:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        thinking_enabled: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         # 深拷贝保存每一轮传给模型的上下文，方便测试断言 tool 结果是否准确回填
         self.recorded_calls.append(
             {
                 "messages": copy.deepcopy(messages),
                 "tools": copy.deepcopy(tools),
+                "thinking_enabled": thinking_enabled,
+                "reasoning_effort": reasoning_effort,
             }
         )
         if not self._script:

@@ -412,3 +412,31 @@ async def test_deepseek_client_sends_thinking_params_and_extracts_reasoning_delt
     assert chunks[0].content_delta is None
     assert chunks[1].content_delta == "It is sunny."
     assert chunks[1].finish_reason == "stop"
+
+    # Per-request override: disable thinking should omit reasoning_effort
+    captured_kwargs.clear()
+    _ = [
+        c
+        async for c in client.stream_chat(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[],
+            thinking_enabled=False,
+            reasoning_effort="max",
+        )
+    ]
+    assert captured_kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "reasoning_effort" not in captured_kwargs
+
+    # Per-request override: switch effort to max
+    captured_kwargs.clear()
+    _ = [
+        c
+        async for c in client.stream_chat(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[],
+            thinking_enabled=True,
+            reasoning_effort="max",
+        )
+    ]
+    assert captured_kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert captured_kwargs["reasoning_effort"] == "max"

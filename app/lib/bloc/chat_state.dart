@@ -15,6 +15,7 @@ class ChatState extends Equatable {
     this.currentSessionId,
     this.errorMessage,
     this.baseUrl = AppConfig.defaultBaseUrl,
+    this.reasoningEffort = ReasoningEffort.high,
   });
 
   final ChatStatus status;
@@ -23,6 +24,7 @@ class ChatState extends Equatable {
   final String? currentSessionId;
   final String? errorMessage;
   final String baseUrl;
+  final ReasoningEffort reasoningEffort;
 
   bool get isBusy =>
       status == ChatStatus.loading || status == ChatStatus.streaming;
@@ -36,6 +38,7 @@ class ChatState extends Equatable {
     String? errorMessage,
     bool clearError = false,
     String? baseUrl,
+    ReasoningEffort? reasoningEffort,
   }) {
     return ChatState(
       status: status ?? this.status,
@@ -46,6 +49,7 @@ class ChatState extends Equatable {
           : (currentSessionId ?? this.currentSessionId),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       baseUrl: baseUrl ?? this.baseUrl,
+      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     );
   }
 
@@ -57,5 +61,6 @@ class ChatState extends Equatable {
         currentSessionId,
         errorMessage,
         baseUrl,
+        reasoningEffort,
       ];
 }

@@ -58,20 +58,30 @@ class DeepSeekLLMClient:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        thinking_enabled: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         client = self._get_client()
         from openai import APIConnectionError, APIError, AuthenticationError
+
+        effective_thinking = (
+            self._thinking_enabled if thinking_enabled is None else thinking_enabled
+        )
+        effective_effort = (
+            self._reasoning_effort if reasoning_effort is None else reasoning_effort
+        )
 
         kwargs: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "stream": True,
             "extra_body": {
-                "thinking": {"type": "enabled" if self._thinking_enabled else "disabled"},
+                "thinking": {"type": "enabled" if effective_thinking else "disabled"},
             },
         }
-        if self._thinking_enabled and self._reasoning_effort:
-            kwargs["reasoning_effort"] = self._reasoning_effort
+        if effective_thinking and effective_effort:
+            kwargs["reasoning_effort"] = effective_effort
         if tools:
             kwargs["tools"] = tools
 

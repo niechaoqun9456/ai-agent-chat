@@ -5,6 +5,7 @@ import 'package:ai_chat_app/data/sse_parser.dart';
 import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_session.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
+import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:http/http.dart' as http;
 
 /// 聊天数据仓库抽象：Bloc 只依赖这个接口，测试时可用 mocktail 直接 mock。
@@ -23,6 +24,7 @@ abstract class ChatRepository {
   Stream<ChatSseEvent> streamChat({
     required String message,
     String? sessionId,
+    ReasoningEffort reasoningEffort = ReasoningEffort.high,
   });
 }
 
@@ -120,6 +122,7 @@ class HttpChatRepository implements ChatRepository {
   Stream<ChatSseEvent> streamChat({
     required String message,
     String? sessionId,
+    ReasoningEffort reasoningEffort = ReasoningEffort.high,
   }) async* {
     // 关键点：普通 http.post 会把响应体全收完才返回，无法流式打字机；
     // 必须用 http.Request + client.send() 拿到 StreamedResponse.stream 边收边解析。
@@ -129,6 +132,9 @@ class HttpChatRepository implements ChatRepository {
       ..body = jsonEncode({
         'message': message,
         'session_id': ?sessionId,
+        'thinking': reasoningEffort.thinkingEnabled,
+        if (reasoningEffort.apiValue != null)
+          'reasoning_effort': reasoningEffort.apiValue,
       });
 
     final http.StreamedResponse response;

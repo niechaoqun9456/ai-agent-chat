@@ -70,6 +70,9 @@ class AgentLoop:
         self,
         user_message: str,
         session_id: str | None = None,
+        *,
+        thinking_enabled: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[AgentEvent]:
         clean_input = user_message.strip()
         if not clean_input:
@@ -106,7 +109,12 @@ class AgentLoop:
             finish_reason: str | None = None
 
             try:
-                async for chunk in self._llm.stream_chat(messages=messages, tools=openai_tools):
+                async for chunk in self._llm.stream_chat(
+                    messages=messages,
+                    tools=openai_tools,
+                    thinking_enabled=thinking_enabled,
+                    reasoning_effort=reasoning_effort,
+                ):
                     if chunk.reasoning_delta:
                         reasoning_parts.append(chunk.reasoning_delta)
                         yield ThinkingEvent(delta=chunk.reasoning_delta)

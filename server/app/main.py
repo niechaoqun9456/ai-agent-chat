@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,6 +28,14 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(..., min_length=1, description="User message text")
     session_id: str | None = Field(
         default=None, description="Optional session ID; creates a new session when omitted"
+    )
+    thinking: bool | None = Field(
+        default=None,
+        description="Optional per-request override for DeepSeek thinking mode",
+    )
+    reasoning_effort: Literal["low", "high", "max"] | None = Field(
+        default=None,
+        description="Optional per-request reasoning effort (low, high, max)",
     )
 
 
@@ -125,6 +133,8 @@ def create_app(
             async for event in agent_loop.run_turn(
                 user_message=body.message,
                 session_id=body.session_id,
+                thinking_enabled=body.thinking,
+                reasoning_effort=body.reasoning_effort,
             ):
                 yield format_sse(event.event_type, event.to_payload())
 

@@ -3,6 +3,7 @@ import 'package:ai_chat_app/data/chat_repository.dart';
 import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_session.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
+import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -21,6 +22,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatMessageSent>(_onMessageSent);
     on<ChatBaseUrlUpdated>(_onBaseUrlUpdated);
     on<ChatErrorDismissed>(_onErrorDismissed);
+    on<ChatReasoningEffortChanged>(_onReasoningEffortChanged);
   }
 
   final ChatRepository _repository;
@@ -138,6 +140,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       _repository.streamChat(
         message: trimmed,
         sessionId: state.currentSessionId,
+        reasoningEffort: state.reasoningEffort,
       ),
       onData: (sseEvent) => _reduceSseEvent(
         current: state,
@@ -200,6 +203,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       status: state.messages.isEmpty ? ChatStatus.initial : ChatStatus.done,
       clearError: true,
     ));
+  }
+
+  void _onReasoningEffortChanged(
+    ChatReasoningEffortChanged event,
+    Emitter<ChatState> emit,
+  ) {
+    emit(state.copyWith(reasoningEffort: event.effort));
   }
 
   ChatState _reduceSseEvent({
