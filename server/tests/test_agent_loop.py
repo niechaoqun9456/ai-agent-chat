@@ -9,6 +9,7 @@ from app.agent.events import (
     DoneEvent,
     ErrorEvent,
     SessionEvent,
+    ThinkingEvent,
     TokenEvent,
     ToolCallEvent,
     ToolResultEvent,
@@ -250,3 +251,164 @@ async def test_missing_api_key_emits_clear_error_event(tmp_path: Path) -> None:
     assert isinstance(events[-1], ErrorEvent)
     assert events[-1].code == "missing_api_key"
     assert "DEEPSEEK_API_KEY" in events[-1].message
+
+
+async def test_interleaved_thinking_backfills_reasoning_within_and_across_turns(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteSessionStore(tmp_path / "thinking.db")
+    fake_llm = FakeLLMClient(
+        script=[
+            # Turn 1, iter 1: thinking -> tool call
+            [
+                LLMStreamChunk(reasoning_delta="Need Beijing weather first."),
+                LLMStreamChunk(
+                    tool_call_deltas=[
+                        ToolCallDelta(
+                            index=0,
+                            id="call_w1",
+                            name="get_weather",
+                            arguments='{"city":"Beijing"}',
+                        ),
+                    ]
+                ),
+                LLMStreamChunk(finish_reason="tool_calls"),
+            ],
+            # Turn 1, iter 2: thinking -> final answer
+            [
+                LLMStreamChunk(reasoning_delta="Got 6°C, share concisely."),
+                LLMStreamChunk(content_delta="Beijing is 6°C."),
+                LLMStreamChunk(finish_reason="stop"),
+            ],
+            # Turn 2: direct answer, must receive Turn 1's reasoning_content on BOTH assistant msgs
+            [
+                LLMStreamChunk(reasoning_delta="User asked a follow-up."),
+                LLMStreamChunk(content_delta="Wear a warm coat."),
+                LLMStreamChunk(finish_reason="stop"),
+            ],
+        ]
+    )
+    loop = AgentLoop(
+        llm_client=fake_llm,
+        tool_registry=build_default_registry(),
+        store=store,
+    )
+
+    turn1_events = [event async for event in loop.run_turn("Beijing weather?")]
+    assert [e.event_type for e in turn1_events] == [
+        "session",
+        "thinking",
+        "tool_call",
+        "tool_result",
+        "thinking",
+        "token",
+        "done",
+    ]
+    assert [e.delta for e in turn1_events if isinstance(e, ThinkingEvent)] == [
+        "Need Beijing weather first.",
+        "Got 6°C, share concisely.",
+    ]
+
+    # Within Turn 1, iter 2 received iter 1's reasoning_content
+    iter2_msgs = fake_llm.recorded_calls[1]["messages"]
+    assert iter2_msgs[2]["role"] == "assistant"
+    assert iter2_msgs[2]["reasoning_content"] == "Need Beijing weather first."
+
+    session_id = turn1_events[0].session_id  # type: ignore[union-attr]
+    turn2_events = [
+        event async for event in loop.run_turn("What should I wear?", session_id=session_id)
+    ]
+    assert isinstance(turn2_events[-1], DoneEvent)
+
+    # Turn 2 received reasoning_content on BOTH tool-calling and final assistant messages from Turn 1
+    turn2_msgs = fake_llm.recorded_calls[2]["messages"]
+    assistant_msgs = [m for m in turn2_msgs if m["role"] == "assistant"]
+    assert [m["reasoning_content"] for m in assistant_msgs] == [
+        "Need Beijing weather first.",
+        "Got 6°C, share concisely.",
+    ]
+
+
+async def test_legacy_session_without_reasoning_backfills_empty_string_when_tools_present(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteSessionStore(tmp_path / "legacy.db")
+    session = store.create_session(title="Legacy")
+    store.append_message(session.id, role="user", content="hi")
+    # Simulate a legacy row where reasoning_content was NULL
+    store.append_message(session.id, role="assistant", content="hello!", reasoning_content=None)
+
+    fake_llm = FakeLLMClient(
+        script=[
+            [
+                LLMStreamChunk(reasoning_delta="Replying to follow-up."),
+                LLMStreamChunk(content_delta="Still here!"),
+                LLMStreamChunk(finish_reason="stop"),
+            ]
+        ]
+    )
+    loop = AgentLoop(
+        llm_client=fake_llm,
+        tool_registry=build_default_registry(),
+        store=store,
+    )
+
+    events = [event async for event in loop.run_turn("still there?", session_id=session.id)]
+    assert isinstance(events[-1], DoneEvent)
+
+    sent_assistant = [
+        m for m in fake_llm.recorded_calls[0]["messages"] if m["role"] == "assistant"
+    ]
+    assert sent_assistant[0]["reasoning_content"] == ""
+
+
+async def test_deepseek_client_sends_thinking_params_and_extracts_reasoning_delta() -> None:
+    from types import SimpleNamespace
+
+    from app.llm.deepseek import DeepSeekLLMClient
+
+    captured_kwargs: dict[str, object] = {}
+
+    async def fake_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        reasoning_content="Step 1: check weather",
+                        tool_calls=None,
+                    ),
+                    finish_reason=None,
+                )
+            ]
+        )
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content="It is sunny.",
+                        reasoning_content=None,
+                        tool_calls=None,
+                    ),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    async def fake_create(**kwargs: object):
+        captured_kwargs.update(kwargs)
+        return fake_stream()
+
+    client = DeepSeekLLMClient(api_key="sk-test")
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )  # type: ignore[assignment]
+
+    chunks = [c async for c in client.stream_chat(messages=[{"role": "user", "content": "hi"}], tools=[])]
+    assert captured_kwargs["model"] == "deepseek-flash"
+    assert captured_kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert captured_kwargs["reasoning_effort"] == "high"
+    assert chunks[0].reasoning_delta == "Step 1: check weather"
+    assert chunks[0].content_delta is None
+    assert chunks[1].content_delta == "It is sunny."
+    assert chunks[1].finish_reason == "stop"

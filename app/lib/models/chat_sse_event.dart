@@ -17,6 +17,15 @@ final class SessionSseEvent extends ChatSseEvent {
   List<Object?> get props => [sessionId];
 }
 
+final class ThinkingSseEvent extends ChatSseEvent {
+  const ThinkingSseEvent({required this.delta});
+
+  final String delta;
+
+  @override
+  List<Object?> get props => [delta];
+}
+
 final class TokenSseEvent extends ChatSseEvent {
   const TokenSseEvent({required this.delta});
 

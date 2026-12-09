@@ -25,6 +25,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
   final ChatRepository _repository;
   int _messageSeq = 0;
+  int _blockSeq = 0;
+  final Map<String, DateTime> _thinkingStartedAt = {};
 
   Future<void> _onSessionsLoaded(
     ChatSessionsLoaded event,
@@ -156,15 +158,17 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       final active = state.messages
           .where((m) => m.id == assistantId)
           .firstOrNull;
-      final hasOutput = active != null &&
-          (active.content.isNotEmpty || active.toolCalls.isNotEmpty);
+      final hasOutput = active != null && active.hasOutput;
       if (hasOutput) {
         emit(state.copyWith(
           status: ChatStatus.done,
           messages: _updateAssistant(
             state.messages,
             assistantId,
-            (msg) => msg.copyWith(isStreaming: false),
+            (msg) => msg.copyWith(
+              blocks: _finalizeThinkingBlocks(msg.blocks),
+              isStreaming: false,
+            ),
           ),
         ));
       } else {
@@ -209,23 +213,61 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           currentSessionId: sessionId,
           sessions: _upsertSessionList(current.sessions, sessionId, userPreview),
         ),
+      ThinkingSseEvent(:final delta) => delta.isEmpty
+          ? current
+          : current.copyWith(
+              status: ChatStatus.streaming,
+              messages: _updateAssistant(
+                current.messages,
+                assistantId,
+                (msg) {
+                  final nextBlocks = List<MessageBlock>.from(msg.blocks);
+                  if (nextBlocks.isNotEmpty &&
+                      nextBlocks.last is ThinkingBlock &&
+                      (nextBlocks.last as ThinkingBlock).isStreaming) {
+                    final prev = nextBlocks.last as ThinkingBlock;
+                    nextBlocks[nextBlocks.length - 1] = prev.copyWith(
+                      content: '${prev.content}$delta',
+                    );
+                  } else {
+                    final finalized = _finalizeThinkingBlocks(nextBlocks);
+                    final blockId = 'think_${++_blockSeq}';
+                    _thinkingStartedAt[blockId] = DateTime.now();
+                    nextBlocks
+                      ..clear()
+                      ..addAll(finalized)
+                      ..add(
+                        ThinkingBlock(
+                          id: blockId,
+                          content: delta,
+                          isStreaming: true,
+                        ),
+                      );
+                  }
+                  return msg.copyWith(blocks: nextBlocks);
+                },
+              ),
+            ),
       ToolCallSseEvent(:final id, :final name, :final arguments) =>
         current.copyWith(
           status: ChatStatus.streaming,
           messages: _updateAssistant(
             current.messages,
             assistantId,
-            (msg) => msg.copyWith(
-              toolCalls: [
-                ...msg.toolCalls,
-                ToolCallTrace(
-                  id: id,
-                  name: name,
-                  arguments: arguments,
-                  status: ToolCallStatus.running,
-                ),
-              ],
-            ),
+            (msg) {
+              final trace = ToolCallTrace(
+                id: id,
+                name: name,
+                arguments: arguments,
+                status: ToolCallStatus.running,
+              );
+              final nextBlocks = _finalizeThinkingBlocks(msg.blocks)
+                ..add(ToolCallBlock(trace: trace));
+              return msg.copyWith(
+                toolCalls: [...msg.toolCalls, trace],
+                blocks: nextBlocks,
+              );
+            },
           ),
         ),
       ToolResultSseEvent(:final id, :final result, :final isError) =>
@@ -234,16 +276,27 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           messages: _updateAssistant(
             current.messages,
             assistantId,
-            (msg) => msg.copyWith(
-              toolCalls: msg.toolCalls.map((trace) {
-                if (trace.id != id) return trace;
-                return trace.copyWith(
-                  status:
-                      isError ? ToolCallStatus.failed : ToolCallStatus.completed,
-                  result: result,
-                );
-              }).toList(),
-            ),
+            (msg) {
+              final nextStatus =
+                  isError ? ToolCallStatus.failed : ToolCallStatus.completed;
+              return msg.copyWith(
+                toolCalls: msg.toolCalls.map((trace) {
+                  if (trace.id != id) return trace;
+                  return trace.copyWith(status: nextStatus, result: result);
+                }).toList(),
+                blocks: msg.blocks.map((block) {
+                  if (block is ToolCallBlock && block.trace.id == id) {
+                    return block.copyWith(
+                      trace: block.trace.copyWith(
+                        status: nextStatus,
+                        result: result,
+                      ),
+                    );
+                  }
+                  return block;
+                }).toList(),
+              );
+            },
           ),
         ),
       TokenSseEvent(:final delta) => current.copyWith(
@@ -251,7 +304,23 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           messages: _updateAssistant(
             current.messages,
             assistantId,
-            (msg) => msg.copyWith(content: '${msg.content}$delta'),
+            (msg) {
+              final nextBlocks = _finalizeThinkingBlocks(msg.blocks);
+              if (nextBlocks.isNotEmpty && nextBlocks.last is TextBlock) {
+                final prev = nextBlocks.last as TextBlock;
+                nextBlocks[nextBlocks.length - 1] = prev.copyWith(
+                  content: '${prev.content}$delta',
+                );
+              } else {
+                nextBlocks.add(
+                  TextBlock(id: 'text_${++_blockSeq}', content: delta),
+                );
+              }
+              return msg.copyWith(
+                content: _joinTextBlocks(nextBlocks),
+                blocks: nextBlocks,
+              );
+            },
           ),
         ),
       DoneSseEvent(:final sessionId) => current.copyWith(
@@ -261,7 +330,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           messages: _updateAssistant(
             current.messages,
             assistantId,
-            (msg) => msg.copyWith(isStreaming: false),
+            (msg) => msg.copyWith(
+              blocks: _finalizeThinkingBlocks(msg.blocks),
+              isStreaming: false,
+            ),
           ),
           clearError: true,
         ),
@@ -273,19 +345,49 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     };
   }
 
+  List<MessageBlock> _finalizeThinkingBlocks(List<MessageBlock> blocks) {
+    final now = DateTime.now();
+    return blocks.map((block) {
+      if (block is ThinkingBlock && block.isStreaming) {
+        final started = _thinkingStartedAt.remove(block.id);
+        final elapsedMs = started != null
+            ? now.difference(started).inMilliseconds
+            : block.durationMs;
+        return block.copyWith(
+          isStreaming: false,
+          durationMs: elapsedMs,
+        );
+      }
+      return block;
+    }).toList();
+  }
+
+  String _joinTextBlocks(List<MessageBlock> blocks) {
+    return blocks
+        .whereType<TextBlock>()
+        .map((b) => b.content)
+        .where((s) => s.isNotEmpty)
+        .join('\n\n');
+  }
+
   ChatState _toErrorState({
     required ChatState current,
     required String assistantId,
     required String message,
   }) {
-    // 如果占位气泡里既没有文本也没有工具调用记录，出错时将其移除，避免留下空白气泡
+    // 如果占位气泡里既没有思考、也没有文本和工具调用记录，出错时将其移除，避免留下空白气泡
     final cleaned = <ChatMessage>[];
     for (final msg in current.messages) {
       if (msg.id == assistantId) {
-        if (msg.content.isEmpty && msg.toolCalls.isEmpty) {
+        if (!msg.hasOutput) {
           continue;
         }
-        cleaned.add(msg.copyWith(isStreaming: false));
+        cleaned.add(
+          msg.copyWith(
+            blocks: _finalizeThinkingBlocks(msg.blocks),
+            isStreaming: false,
+          ),
+        );
       } else {
         cleaned.add(msg);
       }

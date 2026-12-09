@@ -22,11 +22,15 @@ class DeepSeekLLMClient:
         self,
         api_key: str | None,
         base_url: str = "https://api.deepseek.com",
-        model: str = "deepseek-chat",
+        model: str = "deepseek-flash",
+        thinking_enabled: bool = True,
+        reasoning_effort: str | None = "high",
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url
         self._model = model
+        self._thinking_enabled = thinking_enabled
+        self._reasoning_effort = reasoning_effort
         # 延迟创建 AsyncOpenAI：避免在未配置 DEEPSEEK_API_KEY 时阻塞服务启动
         self._client: AsyncOpenAI | None = None
 
@@ -58,7 +62,12 @@ class DeepSeekLLMClient:
             "model": self._model,
             "messages": messages,
             "stream": True,
+            "extra_body": {
+                "thinking": {"type": "enabled" if self._thinking_enabled else "disabled"},
+            },
         }
+        if self._thinking_enabled and self._reasoning_effort:
+            kwargs["reasoning_effort"] = self._reasoning_effort
         if tools:
             kwargs["tools"] = tools
 
@@ -69,6 +78,14 @@ class DeepSeekLLMClient:
                     continue
                 choice = chunk.choices[0]
                 delta = choice.delta
+
+                reasoning_delta: str | None = None
+                if delta is not None:
+                    raw_reasoning = getattr(delta, "reasoning_content", None)
+                    if raw_reasoning is None and hasattr(delta, "model_extra") and delta.model_extra:
+                        raw_reasoning = delta.model_extra.get("reasoning_content")
+                    if isinstance(raw_reasoning, str) and raw_reasoning:
+                        reasoning_delta = raw_reasoning
 
                 tool_deltas: list[ToolCallDelta] = []
                 if delta and delta.tool_calls:
@@ -85,6 +102,7 @@ class DeepSeekLLMClient:
 
                 yield LLMStreamChunk(
                     content_delta=delta.content if delta else None,
+                    reasoning_delta=reasoning_delta,
                     tool_call_deltas=tool_deltas,
                     finish_reason=choice.finish_reason,
                 )

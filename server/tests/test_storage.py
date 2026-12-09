@@ -64,3 +64,49 @@ def test_delete_session_cascades_messages(tmp_path: Path) -> None:
     assert store.delete_session(session.id) is True
     assert store.get_session(session.id) is None
     assert store.get_messages(session.id) == []
+
+
+def test_migrates_legacy_db_missing_reasoning_content_column(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_file = tmp_path / "legacy_schema.db"
+    with sqlite3.connect(db_file) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT,
+                tool_calls_json TEXT,
+                tool_call_id TEXT,
+                name TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO sessions VALUES ('s_old', 'Old chat', '2026-01-01', '2026-01-01');
+            INSERT INTO messages (session_id, role, content, created_at)
+                VALUES ('s_old', 'assistant', 'Old answer', '2026-01-01');
+            """
+        )
+
+    store = SQLiteSessionStore(db_file)
+    old_msgs = store.get_messages("s_old")
+    assert len(old_msgs) == 1
+    assert old_msgs[0].content == "Old answer"
+    assert old_msgs[0].reasoning_content is None
+
+    store.append_message(
+        "s_old",
+        role="assistant",
+        content="New answer",
+        reasoning_content="Checked carefully.",
+    )
+    updated_msgs = store.get_messages("s_old")
+    assert updated_msgs[-1].reasoning_content == "Checked carefully."
+    assert updated_msgs[-1].to_openai_message()["reasoning_content"] == "Checked carefully."

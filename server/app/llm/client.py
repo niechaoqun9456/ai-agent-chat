@@ -44,6 +44,7 @@ class LLMStreamChunk:
     """统一后的单次流式增量，屏蔽底层 SDK 的嵌套字段结构。"""
 
     content_delta: str | None = None
+    reasoning_delta: str | None = None
     tool_call_deltas: list[ToolCallDelta] = field(default_factory=list)
     finish_reason: str | None = None
 

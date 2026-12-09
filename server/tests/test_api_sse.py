@@ -36,6 +36,7 @@ def test_chat_stream_sse_event_sequence(tmp_path: Path) -> None:
     fake_llm = FakeLLMClient(
         script=[
             [
+                LLMStreamChunk(reasoning_delta="Need to calculate 6 * 7."),
                 LLMStreamChunk(
                     tool_call_deltas=[
                         ToolCallDelta(index=0, id="tc_1", name="calculate", arguments='{"expression":"6*7"}'),
@@ -44,6 +45,7 @@ def test_chat_stream_sse_event_sequence(tmp_path: Path) -> None:
                 LLMStreamChunk(finish_reason="tool_calls"),
             ],
             [
+                LLMStreamChunk(reasoning_delta="Got 42, format final answer."),
                 LLMStreamChunk(content_delta="The answer is "),
                 LLMStreamChunk(content_delta="42."),
                 LLMStreamChunk(finish_reason="stop"),
@@ -65,27 +67,33 @@ def test_chat_stream_sse_event_sequence(tmp_path: Path) -> None:
     event_names = [name for name, _ in events]
     assert event_names == [
         "session",
+        "thinking",
         "tool_call",
         "tool_result",
+        "thinking",
         "token",
         "token",
         "done",
     ]
 
     session_id = events[0][1]["session_id"]
-    assert events[1][1]["name"] == "calculate"
-    assert json.loads(events[2][1]["result"]) == {"expression": "6*7", "result": 42}
-    assert events[2][1]["is_error"] is False
-    assert events[3][1]["delta"] == "The answer is "
-    assert events[4][1]["delta"] == "42."
-    assert events[5][1]["session_id"] == session_id
-    assert events[5][1]["finish_reason"] == "stop"
+    assert events[1][1]["delta"] == "Need to calculate 6 * 7."
+    assert events[2][1]["name"] == "calculate"
+    assert json.loads(events[3][1]["result"]) == {"expression": "6*7", "result": 42}
+    assert events[3][1]["is_error"] is False
+    assert events[4][1]["delta"] == "Got 42, format final answer."
+    assert events[5][1]["delta"] == "The answer is "
+    assert events[6][1]["delta"] == "42."
+    assert events[7][1]["session_id"] == session_id
+    assert events[7][1]["finish_reason"] == "stop"
 
     # 通过历史接口读回刚才落库的会话内容
     history_resp = client.get(f"/api/sessions/{session_id}/messages")
     assert history_resp.status_code == 200
     messages = history_resp.json()["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant", "tool", "assistant"]
+    assert messages[1]["reasoning_content"] == "Need to calculate 6 * 7."
+    assert messages[-1]["reasoning_content"] == "Got 42, format final answer."
     assert messages[-1]["content"] == "The answer is 42."
 
 

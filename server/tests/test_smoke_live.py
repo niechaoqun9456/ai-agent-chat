@@ -27,7 +27,7 @@ async def test_deepseek_live_tool_calling_smoke(tmp_path: Path) -> None:
     client = DeepSeekLLMClient(
         api_key=os.environ["DEEPSEEK_API_KEY"],
         base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-        model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
     )
     loop = AgentLoop(
         llm_client=client,

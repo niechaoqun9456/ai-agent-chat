@@ -19,6 +19,7 @@ from app.agent.events import (
     DoneEvent,
     ErrorEvent,
     SessionEvent,
+    ThinkingEvent,
     TokenEvent,
     ToolCallEvent,
     ToolResultEvent,
@@ -79,27 +80,37 @@ class AgentLoop:
         yield SessionEvent(session_id=session.id)
 
         # 系统提示词不落库，每次运行时动态拼到最前面：改提示词后老会话也能立刻生效
+        openai_tools = self._tools.openai_tools()
         history_records = self._store.get_messages(session.id)
         messages: list[dict[str, Any]] = [{"role": "system", "content": self._system_prompt}]
-        messages.extend(record.to_openai_message() for record in history_records)
+        for record in history_records:
+            msg = record.to_openai_message()
+            # DeepSeek thinking + tools 要求历史每条 assistant 消息都显式带 reasoning_content（兼容旧库 NULL）
+            if openai_tools and msg["role"] == "assistant" and "reasoning_content" not in msg:
+                msg["reasoning_content"] = ""
+            messages.append(msg)
 
         # 先把用户输入持久化并加入上下文
         self._store.append_message(session.id, role="user", content=clean_input)
         self._store.update_title_if_default(session.id, clean_input)
         messages.append({"role": "user", "content": clean_input})
 
-        openai_tools = self._tools.openai_tools()
         iteration = 0
 
         # 关键循环：只要模型要求调用工具，就执行并回填结果后再次询问模型，直到 finish_reason 为 stop
         while iteration < self._max_iterations:
             iteration += 1
             content_parts: list[str] = []
+            reasoning_parts: list[str] = []
             pending_tools: dict[int, _PendingToolCall] = {}
             finish_reason: str | None = None
 
             try:
                 async for chunk in self._llm.stream_chat(messages=messages, tools=openai_tools):
+                    if chunk.reasoning_delta:
+                        reasoning_parts.append(chunk.reasoning_delta)
+                        yield ThinkingEvent(delta=chunk.reasoning_delta)
+
                     if chunk.content_delta:
                         content_parts.append(chunk.content_delta)
                         yield TokenEvent(delta=chunk.content_delta)
@@ -127,6 +138,7 @@ class AgentLoop:
                 return
 
             assistant_text = "".join(content_parts)
+            assistant_reasoning = "".join(reasoning_parts)
             ordered_tool_calls = [
                 pending_tools[idx].to_openai_dict(idx) for idx in sorted(pending_tools)
             ]
@@ -139,10 +151,11 @@ class AgentLoop:
                 return
 
             if ordered_tool_calls:
-                # 1. 先把带 tool_calls 的 assistant 消息写入历史与 SQLite（协议要求必须先于 tool 消息）
+                # 1. 先把带 reasoning_content 与 tool_calls 的 assistant 消息写入历史与 SQLite
                 assistant_msg: dict[str, Any] = {
                     "role": "assistant",
                     "content": assistant_text,
+                    "reasoning_content": assistant_reasoning,
                     "tool_calls": ordered_tool_calls,
                 }
                 messages.append(assistant_msg)
@@ -150,6 +163,7 @@ class AgentLoop:
                     session.id,
                     role="assistant",
                     content=assistant_text,
+                    reasoning_content=assistant_reasoning,
                     tool_calls=ordered_tool_calls,
                 )
 
@@ -188,11 +202,12 @@ class AgentLoop:
                 # 3. 带着工具结果进入下一轮 while 循环，让模型综合结果生成最终回答
                 continue
 
-            # 无工具调用（通常 finish_reason == "stop"）：保存最终回复并结束循环
+            # 无工具调用（通常 finish_reason == "stop"）：保存最终回复与思考内容并结束循环
             self._store.append_message(
                 session.id,
                 role="assistant",
                 content=assistant_text,
+                reasoning_content=assistant_reasoning,
             )
             yield DoneEvent(
                 session_id=session.id,

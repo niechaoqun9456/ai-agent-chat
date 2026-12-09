@@ -10,6 +10,8 @@ void main() {
       const raw = ': keep-alive\n\n'
           'event: session\n'
           'data: {"session_id":"s1"}\n\n'
+          'event: thinking\n'
+          'data: {"delta":"先查北京天气"}\n\n'
           'event: tool_call\n'
           'data: {"id":"tc_1","name":"get_weather","arguments":"{\\"city\\":\\"Beijing\\"}"}\n\n'
           'event: tool_result\n'
@@ -31,6 +33,7 @@ void main() {
 
       expect(events, const [
         SessionSseEvent(sessionId: 's1'),
+        ThinkingSseEvent(delta: '先查北京天气'),
         ToolCallSseEvent(
           id: 'tc_1',
           name: 'get_weather',

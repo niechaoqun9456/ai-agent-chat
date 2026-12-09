@@ -16,6 +16,15 @@ class SessionEvent:
 
 
 @dataclass(frozen=True)
+class ThinkingEvent:
+    delta: str
+    event_type: str = "thinking"
+
+    def to_payload(self) -> dict[str, Any]:
+        return {"delta": self.delta}
+
+
+@dataclass(frozen=True)
 class TokenEvent:
     delta: str
     event_type: str = "token"
@@ -79,6 +88,7 @@ class ErrorEvent:
 
 AgentEvent = (
     SessionEvent
+    | ThinkingEvent
     | TokenEvent
     | ToolCallEvent
     | ToolResultEvent

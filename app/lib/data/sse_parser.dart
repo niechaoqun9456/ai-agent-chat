@@ -81,6 +81,9 @@ ChatSseEvent _decodeEvent(String eventName, String rawData) {
     'session' => SessionSseEvent(
         sessionId: (payload['session_id'] as String?) ?? '',
       ),
+    'thinking' => ThinkingSseEvent(
+        delta: (payload['delta'] as String?) ?? '',
+      ),
     'token' => TokenSseEvent(
         delta: (payload['delta'] as String?) ?? '',
       ),

@@ -346,4 +346,85 @@ void main() {
     expect(find.text('City'), findsOneWidget);
     expect(find.text('57.2°F'), findsOneWidget);
   });
+
+  testWidgets('interleaved thinking timeline auto-expands, auto-collapses, and toggles',
+      (tester) async {
+    final controller = StreamController<ChatSseEvent>();
+    addTearDown(() => unawaited(controller.close()));
+
+    when(
+      () => repository.streamChat(
+        message: 'Shanghai vs Tokyo temp diff?',
+        sessionId: any(named: 'sessionId'),
+      ),
+    ).thenAnswer((_) => controller.stream);
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('chat_input_field')),
+      'Shanghai vs Tokyo temp diff?',
+    );
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pump();
+
+    // Step 1: First thinking block streams and is expanded by default
+    controller.add(
+      const ThinkingSseEvent(delta: 'Query Shanghai and Tokyo first.'),
+    );
+    await tester.pump();
+    expect(find.text('Query Shanghai and Tokyo first.▍'), findsOneWidget);
+
+    // Step 2: Tool call starts -> first thinking block stops streaming and auto-collapses
+    controller.add(
+      const ToolCallSseEvent(
+        id: 'tc_sh',
+        name: 'get_weather',
+        arguments: '{"city":"Shanghai"}',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Calling get_weather…'), findsOneWidget);
+
+    controller.add(
+      const ToolResultSseEvent(
+        id: 'tc_sh',
+        name: 'get_weather',
+        result: '{"city":"Shanghai","temperature":22,"condition":"Sunny"}',
+        isError: false,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Called get_weather'), findsOneWidget);
+
+    // Step 3: Second thinking block streams interleaved after tool result
+    controller.add(
+      const ThinkingSseEvent(delta: 'Compute Fahrenheit delta without +32.'),
+    );
+    await tester.pump();
+    expect(
+      find.text('Compute Fahrenheit delta without +32.▍'),
+      findsOneWidget,
+    );
+
+    // Step 4: Final answer arrives -> second thinking block collapses, answer shows below divider
+    controller.add(const TokenSseEvent(delta: 'The temperature gap is 6°C (10.8°F).'));
+    controller.add(
+      const DoneSseEvent(sessionId: 's_tl', finishReason: 'stop', iterations: 2),
+    );
+    unawaited(controller.close());
+    await tester.pumpAndSettle();
+
+    expect(find.text('The temperature gap is 6°C (10.8°F).'), findsOneWidget);
+    expect(find.textContaining('Thought ·'), findsNWidgets(2));
+
+    // Tap the first collapsed thinking header to expand and inspect full reasoning text
+    await tester.tap(find.textContaining('Thought ·').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Query Shanghai and Tokyo first.'), findsWidgets);
+  });
 }

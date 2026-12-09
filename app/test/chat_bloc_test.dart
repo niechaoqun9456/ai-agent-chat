@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:ai_chat_app/bloc/chat_bloc.dart';
 import 'package:ai_chat_app/data/chat_repository.dart';
 import 'package:ai_chat_app/models/chat_message.dart';
@@ -5,6 +7,8 @@ import 'package:ai_chat_app/models/chat_session.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:mocktail/mocktail.dart';
 
 class MockChatRepository extends Mock implements ChatRepository {}
@@ -175,6 +179,75 @@ void main() {
     );
 
     blocTest<ChatBloc, ChatState>(
+      'interleaved thinking and tool calls preserve block order and finalize active thinking',
+      build: () {
+        when(
+          () => repository.streamChat(
+            message: 'Compare Shanghai and Tokyo',
+            sessionId: null,
+          ),
+        ).thenAnswer(
+          (_) => Stream<ChatSseEvent>.fromIterable(const [
+            SessionSseEvent(sessionId: 'sess_think'),
+            ThinkingSseEvent(delta: 'Check Shanghai '),
+            ThinkingSseEvent(delta: 'first.'),
+            ToolCallSseEvent(
+              id: 'call_sh',
+              name: 'get_weather',
+              arguments: '{"city":"Shanghai"}',
+            ),
+            ToolResultSseEvent(
+              id: 'call_sh',
+              name: 'get_weather',
+              result: '{"city":"Shanghai","temperature":22}',
+              isError: false,
+            ),
+            ThinkingSseEvent(delta: 'Got 22°C, reply now.'),
+            TokenSseEvent(delta: 'Shanghai is 22°C.'),
+            DoneSseEvent(
+              sessionId: 'sess_think',
+              finishReason: 'stop',
+              iterations: 2,
+            ),
+          ]),
+        );
+        return ChatBloc(repository: repository);
+      },
+      act: (bloc) => bloc.add(const ChatMessageSent('Compare Shanghai and Tokyo')),
+      verify: (bloc) {
+        final assistant = bloc.state.messages.last;
+        expect(bloc.state.status, ChatStatus.done);
+        expect(assistant.isStreaming, isFalse);
+        expect(assistant.content, 'Shanghai is 22°C.');
+        expect(assistant.blocks.length, 4);
+        expect(
+          assistant.blocks[0],
+          isA<ThinkingBlock>()
+              .having((b) => b.content, 'content', 'Check Shanghai first.')
+              .having((b) => b.isStreaming, 'isStreaming', false)
+              .having((b) => b.durationMs, 'durationMs', isNotNull),
+        );
+        expect(
+          assistant.blocks[1],
+          isA<ToolCallBlock>()
+              .having((b) => b.trace.name, 'name', 'get_weather')
+              .having((b) => b.trace.status, 'status', ToolCallStatus.completed),
+        );
+        expect(
+          assistant.blocks[2],
+          isA<ThinkingBlock>()
+              .having((b) => b.content, 'content', 'Got 22°C, reply now.')
+              .having((b) => b.isStreaming, 'isStreaming', false),
+        );
+        expect(
+          assistant.blocks[3],
+          isA<TextBlock>()
+              .having((b) => b.content, 'content', 'Shanghai is 22°C.'),
+        );
+      },
+    );
+
+    blocTest<ChatBloc, ChatState>(
       'loads session list',
       build: () {
         when(() => repository.listSessions()).thenAnswer(
@@ -194,5 +267,101 @@ void main() {
         isA<ChatState>().having((s) => s.sessions.length, 'sessions', 1),
       ],
     );
+  });
+
+  group('HttpChatRepository history merge', () {
+    test('reconstructs interleaved thinking, tool calls, and final text blocks', () async {
+      final mockClient = MockClient((request) async {
+        expect(request.url.path, '/api/sessions/s_hist/messages');
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'session': {
+                'id': 's_hist',
+                'title': 'Weather',
+                'created_at': '2026-12-09',
+                'updated_at': '2026-12-09',
+              },
+              'messages': [
+                {'id': 1, 'role': 'user', 'content': 'Shanghai weather?'},
+                {
+                  'id': 2,
+                  'role': 'assistant',
+                  'content': '',
+                  'reasoning_content': 'Call get_weather for Shanghai.',
+                  'tool_calls': [
+                    {
+                      'id': 'tc_1',
+                      'type': 'function',
+                      'function': {
+                        'name': 'get_weather',
+                        'arguments': '{"city":"Shanghai"}',
+                      },
+                    },
+                  ],
+                },
+                {
+                  'id': 3,
+                  'role': 'tool',
+                  'tool_call_id': 'tc_1',
+                  'name': 'get_weather',
+                  'content': '{"city":"Shanghai","temperature":22,"condition":"Sunny"}',
+                },
+                {
+                  'id': 4,
+                  'role': 'assistant',
+                  'reasoning_content': 'Got 22°C Sunny, summarize clearly.',
+                  'content': 'Shanghai is 22°C and sunny.',
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final repo = HttpChatRepository(
+        baseUrl: 'http://127.0.0.1:8000',
+        httpClient: mockClient,
+      );
+      final messages = await repo.getSessionMessages('s_hist');
+
+      expect(messages.length, 2);
+      final assistant = messages[1];
+      expect(assistant.content, 'Shanghai is 22°C and sunny.');
+      expect(assistant.blocks.length, 4);
+      expect(
+        assistant.blocks[0],
+        isA<ThinkingBlock>().having(
+          (b) => b.content,
+          'content',
+          'Call get_weather for Shanghai.',
+        ),
+      );
+      expect(
+        assistant.blocks[1],
+        isA<ToolCallBlock>()
+            .having((b) => b.trace.name, 'name', 'get_weather')
+            .having((b) => b.trace.status, 'status', ToolCallStatus.completed)
+            .having((b) => b.trace.result, 'result', contains('"temperature":22')),
+      );
+      expect(
+        assistant.blocks[2],
+        isA<ThinkingBlock>().having(
+          (b) => b.content,
+          'content',
+          'Got 22°C Sunny, summarize clearly.',
+        ),
+      );
+      expect(
+        assistant.blocks[3],
+        isA<TextBlock>().having(
+          (b) => b.content,
+          'content',
+          'Shanghai is 22°C and sunny.',
+        ),
+      );
+    });
   });
 }

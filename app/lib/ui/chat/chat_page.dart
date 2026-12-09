@@ -115,7 +115,11 @@ class _ChatPageState extends State<ChatPage> {
       listenWhen: (previous, current) {
         if (previous.messages.length != current.messages.length) return true;
         if (current.messages.isEmpty) return false;
-        return previous.messages.last != current.messages.last;
+        if (previous.messages.last != current.messages.last) {
+          // 流式更新中：仅当用户停留在底部附近时自动跟随，避免打断向上翻阅历史
+          return !_showScrollToBottom;
+        }
+        return false;
       },
       listener: (context, state) => _scrollToBottom(),
       child: BlocBuilder<ChatBloc, ChatState>(

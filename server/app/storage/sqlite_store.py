@@ -49,13 +49,17 @@ class MessageRecord:
     tool_call_id: str | None
     name: str | None
     created_at: str
+    reasoning_content: str | None = None
 
     def to_openai_message(self) -> dict[str, Any]:
         """转换为直接传给 OpenAI / DeepSeek Chat Completions API 的字典格式。"""
         msg: dict[str, Any] = {"role": self.role}
-        if self.role == "assistant" and self.tool_calls:
+        if self.role == "assistant":
             msg["content"] = self.content or ""
-            msg["tool_calls"] = self.tool_calls
+            if self.reasoning_content is not None:
+                msg["reasoning_content"] = self.reasoning_content
+            if self.tool_calls:
+                msg["tool_calls"] = self.tool_calls
         elif self.role == "tool":
             msg["tool_call_id"] = self.tool_call_id or ""
             if self.name:
@@ -72,6 +76,7 @@ class MessageRecord:
             "session_id": self.session_id,
             "role": self.role,
             "content": self.content or "",
+            "reasoning_content": self.reasoning_content or "",
             "tool_calls": self.tool_calls,
             "tool_call_id": self.tool_call_id,
             "name": self.name,
@@ -110,6 +115,7 @@ class SQLiteSessionStore:
                     session_id TEXT NOT NULL,
                     role TEXT NOT NULL,
                     content TEXT,
+                    reasoning_content TEXT,
                     tool_calls_json TEXT,
                     tool_call_id TEXT,
                     name TEXT,
@@ -121,6 +127,13 @@ class SQLiteSessionStore:
                     ON messages(session_id, id);
                 """
             )
+            # 兼容已存在的旧版 chat.db：补齐 reasoning_content 列
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "reasoning_content" not in columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT")
 
     def create_session(
         self,
@@ -215,6 +228,7 @@ class SQLiteSessionStore:
         tool_calls: list[dict[str, Any]] | None = None,
         tool_call_id: str | None = None,
         name: str | None = None,
+        reasoning_content: str | None = None,
     ) -> MessageRecord:
         now = _utc_now_iso()
         tool_calls_json = (
@@ -224,11 +238,20 @@ class SQLiteSessionStore:
             cursor = conn.execute(
                 """
                 INSERT INTO messages (
-                    session_id, role, content, tool_calls_json, tool_call_id, name, created_at
+                    session_id, role, content, reasoning_content, tool_calls_json, tool_call_id, name, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, role, content, tool_calls_json, tool_call_id, name, now),
+                (
+                    session_id,
+                    role,
+                    content,
+                    reasoning_content,
+                    tool_calls_json,
+                    tool_call_id,
+                    name,
+                    now,
+                ),
             )
             conn.execute(
                 "UPDATE sessions SET updated_at = ? WHERE id = ?",
@@ -244,13 +267,14 @@ class SQLiteSessionStore:
             tool_call_id=tool_call_id,
             name=name,
             created_at=now,
+            reasoning_content=reasoning_content,
         )
 
     def get_messages(self, session_id: str) -> list[MessageRecord]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, session_id, role, content, tool_calls_json, tool_call_id, name, created_at
+                SELECT id, session_id, role, content, reasoning_content, tool_calls_json, tool_call_id, name, created_at
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY id ASC
@@ -269,6 +293,7 @@ class SQLiteSessionStore:
                 tool_call_id=row["tool_call_id"],
                 name=row["name"],
                 created_at=row["created_at"],
+                reasoning_content=row["reasoning_content"],
             )
             for row in rows
         ]

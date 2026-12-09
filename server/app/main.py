@@ -52,6 +52,8 @@ def create_app(
         api_key=cfg.deepseek_api_key,
         base_url=cfg.deepseek_base_url,
         model=cfg.deepseek_model,
+        thinking_enabled=cfg.deepseek_thinking,
+        reasoning_effort=cfg.deepseek_reasoning_effort,
     )
     agent_loop = AgentLoop(
         llm_client=client,
@@ -82,6 +84,8 @@ def create_app(
         return {
             "status": "ok",
             "model": cfg.deepseek_model,
+            "thinking": cfg.deepseek_thinking,
+            "reasoning_effort": cfg.deepseek_reasoning_effort,
             "api_key_configured": api_key_configured,
         }
 
