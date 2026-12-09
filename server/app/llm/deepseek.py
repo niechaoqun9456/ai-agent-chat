@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any
-
-from openai import APIConnectionError, APIError, AsyncOpenAI, AuthenticationError
+from typing import TYPE_CHECKING, Any
 
 from app.llm.client import (
     LLMError,
@@ -13,6 +11,9 @@ from app.llm.client import (
     MissingAPIKeyError,
     ToolCallDelta,
 )
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 
 class DeepSeekLLMClient:
@@ -31,7 +32,7 @@ class DeepSeekLLMClient:
         self._model = model
         self._thinking_enabled = thinking_enabled
         self._reasoning_effort = reasoning_effort
-        # 延迟创建 AsyncOpenAI：避免在未配置 DEEPSEEK_API_KEY 时阻塞服务启动
+        # 延迟导入并创建 AsyncOpenAI：既避免无 key 时阻塞启动，也减少 b1.tiny 冷启动耗时
         self._client: AsyncOpenAI | None = None
 
     @property
@@ -45,6 +46,8 @@ class DeepSeekLLMClient:
                 "Set export DEEPSEEK_API_KEY='sk-...' and restart the server."
             )
         if self._client is None:
+            from openai import AsyncOpenAI
+
             self._client = AsyncOpenAI(
                 api_key=self._api_key,
                 base_url=self._base_url,
@@ -57,6 +60,7 @@ class DeepSeekLLMClient:
         tools: list[dict[str, Any]],
     ) -> AsyncIterator[LLMStreamChunk]:
         client = self._get_client()
+        from openai import APIConnectionError, APIError, AuthenticationError
 
         kwargs: dict[str, Any] = {
             "model": self._model,
