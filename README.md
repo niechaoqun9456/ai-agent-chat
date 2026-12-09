@@ -37,12 +37,12 @@
     ├── lib/
     │   ├── main.dart
     │   ├── config/app_config.dart      # --dart-define=API_BASE_URL + 运行时切换
-    │   ├── models/                     # ChatMessage / ToolCallTrace / ChatSseEvent
+    │   ├── models/                     # ChatMessage / MessageBlock / ReasoningEffort / ChatSseEvent
     │   ├── data/
     │   │   ├── sse_parser.dart         # 字节流 -> UTF-8 -> LineSplitter -> SSE 事件流
-    │   │   └── chat_repository.dart    # http.Client.send(StreamedRequest) + 历史合并
+    │   │   └── chat_repository.dart    # http.Client.send(StreamedRequest) + 时间线历史合并
     │   ├── bloc/                       # ChatBloc / ChatEvent / ChatState
-    │   └── ui/                         # ChatPage / MessageBubble / ToolCallCard
+    │   └── ui/                         # ChatPage / MessageBubble / AssistantTimeline / ChatInputBar
     └── test/
         ├── sse_parser_test.dart        # 分片断行与多字节 UTF-8 解析测试
         ├── chat_bloc_test.dart         # bloc_test + mocktail 状态迁移测试
@@ -51,18 +51,21 @@
 
 ## 核心设计要点（学习线索）
 
-1. **手写 Agent Loop（`server/app/agent/loop.py`）**：流式读取模型输出时实时下发 `token` 事件，同时按 `index` 拼装分片到达的 `tool_calls`。如果 `finish_reason == "tool_calls"`，依次执行工具并把结果以 `role="tool"` 回填消息历史后进入下一轮 `while`，直到 `finish_reason == "stop"` 或触发 `max_iterations` 保护上限。
+1. **手写 Agent Loop（`server/app/agent/loop.py`）**：默认对接 DeepSeek `deepseek-flash` 思考模式，流式读取模型输出时实时下发 `thinking`（`reasoning_content`）和 `token` 事件，同时按 `index` 拼装分片到达的 `tool_calls`。如果 `finish_reason == "tool_calls"`，先把带 `reasoning_content` 与 `tool_calls` 的 `assistant` 消息落库并写入上下文，再依次执行工具并以 `role="tool"` 回填结果进入下一轮 `while`，直到 `finish_reason == "stop"` 或触发 `max_iterations` 保护上限。跨轮历史同样会按 DeepSeek 协议全量回传每条 `assistant` 的 `reasoning_content`（兼容旧版 `chat.db` 自动 `ALTER TABLE` 补列）。
 2. **工具 Schema 与执行分离（`server/app/tools/`）**：新增工具只需在 `schemas.py` 加 JSON Schema、在 `handlers.py` 写执行函数，并在 `registry.py` 注册。工具内部异常与非法 JSON 参数会被转成错误字符串回填给模型，而不是炸掉整个循环。
 3. **SSE 协议约定（`POST /api/chat/stream`）**：
+   - 请求体：`{"message": "...", "session_id": "...", "thinking": true, "reasoning_effort": "high"}`（`session_id`、`thinking` 和 `reasoning_effort` 均可选；`reasoning_effort` 支持 `"low"` / `"high"` / `"max"`，未传时回退环境变量 `DEEPSEEK_THINKING` / `DEEPSEEK_REASONING_EFFORT`）
    - `session`：`{"session_id": "..."}`
+   - `thinking`：`{"delta": "..."}`
    - `tool_call`：`{"id": "...", "name": "...", "arguments": "..."}`
    - `tool_result`：`{"id": "...", "name": "...", "result": "...", "is_error": false}`
    - `token`：`{"delta": "..."}`
    - `done`：`{"session_id": "...", "finish_reason": "stop", "iterations": 2}`
    - `error`：`{"code": "...", "message": "..."}`
-4. **测试分层策略**：
-   - 服务端通过 `LLMClient` Protocol 注入 `FakeLLMClient`，确定性测试所有循环分支，不依赖真实网络；同时保留 `test_smoke_live.py` 验证真实 DeepSeek 连通性。
-   - 客户端用 `emit.forEach` 消费 `ChatRepository.streamChat`，`bloc_test + mocktail` 验证状态机迁移，`testWidgets` 用 `StreamController` 驱动逐帧渲染与滚动。
+4. **客户端时间线与推理档位控制（`app/lib/`）**：助手消息使用有序 `MessageBlock`（`ThinkingBlock` / `ToolCallBlock` / `TextBlock`），通过 `AssistantTimeline` 竖向节点轴忠实还原交错思考与工具调用顺序，并支持刷新会话后从 SQLite 历史重建；输入框底栏提供 `Off / Low / High / Max` 推理档位切换胶囊。
+5. **测试分层策略**：
+   - 服务端通过 `LLMClient` Protocol 注入 `FakeLLMClient`，确定性测试所有循环分支与 `reasoning_content` 回传，不依赖真实网络；同时保留 `test_smoke_live.py` 验证真实 DeepSeek 连通性。
+   - 客户端用 `emit.forEach` 消费 `ChatRepository.streamChat`，`bloc_test + mocktail` 验证状态机迁移，`testWidgets` 用 `StreamController` 驱动逐帧渲染、思考折叠、档位切换与滚动。
 
 ---
 
@@ -78,6 +81,10 @@ uv sync --extra dev
 
 # 配置 DeepSeek API Key（不配也能启动服务，真实发消息时会通过 SSE error 清晰提示）
 export DEEPSEEK_API_KEY="sk-your-deepseek-key"
+# 可选：覆盖默认模型与思考模式（默认 deepseek-flash / thinking=true / reasoning_effort=high）
+# export DEEPSEEK_MODEL="deepseek-flash"
+# export DEEPSEEK_THINKING="true"
+# export DEEPSEEK_REASONING_EFFORT="high"
 
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
