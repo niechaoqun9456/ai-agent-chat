@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ai_chat_app/bloc/chat_stream_reducer.dart';
 import 'package:ai_chat_app/config/app_config.dart';
 import 'package:ai_chat_app/data/chat_repository.dart';
@@ -24,6 +26,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatNewSessionStarted>(_onNewSessionStarted);
     on<ChatSessionDeleted>(_onSessionDeleted);
     on<ChatMessageSent>(_onMessageSent);
+    on<ChatGenerationCancelled>(_onGenerationCancelled);
     on<ChatBaseUrlUpdated>(_onBaseUrlUpdated);
     on<ChatErrorDismissed>(_onErrorDismissed);
     on<ChatReasoningEffortChanged>(_onReasoningEffortChanged);
@@ -32,6 +35,21 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final ChatRepository _repository;
   final ChatStreamReducer _streamReducer;
   int _messageSeq = 0;
+  Completer<void>? _activeAbortCompleter;
+  bool _cancelledCurrentTurn = false;
+
+  @override
+  Future<void> close() {
+    _triggerActiveAbort();
+    return super.close();
+  }
+
+  void _triggerActiveAbort() {
+    final completer = _activeAbortCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
 
   Future<void> _onSessionsLoaded(
     ChatSessionsLoaded event,
@@ -107,6 +125,15 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
+  void _onGenerationCancelled(
+    ChatGenerationCancelled event,
+    Emitter<ChatState> emit,
+  ) {
+    if (!state.isBusy || _activeAbortCompleter == null) return;
+    _cancelledCurrentTurn = true;
+    _triggerActiveAbort();
+  }
+
   Future<void> _onMessageSent(
     ChatMessageSent event,
     Emitter<ChatState> emit,
@@ -126,6 +153,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       isStreaming: true,
     );
 
+    final abortCompleter = Completer<void>();
+    _activeAbortCompleter = abortCompleter;
+    _cancelledCurrentTurn = false;
+
     // Emit optimistic user message and streaming assistant placeholder immediately.
     emit(state.copyWith(
       status: ChatStatus.loading,
@@ -133,26 +164,51 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       clearError: true,
     ));
 
-    // Consume SSE events with emit.forEach so subscriptions cancel on close
-    // and bloc_test can assert each state transition deterministically.
-    await emit.forEach<ChatSseEvent>(
-      _repository.streamChat(
-        message: trimmed,
-        sessionId: state.currentSessionId,
-        reasoningEffort: state.reasoningEffort,
-      ),
-      onData: (sseEvent) => _streamReducer.applyEvent(
-        current: state,
-        assistantId: assistantId,
-        userPreview: trimmed,
-        sseEvent: sseEvent,
-      ),
-      onError: (error, _) => _streamReducer.toErrorState(
-        current: state,
-        assistantId: assistantId,
-        message: error.toString(),
-      ),
+    // `abortTrigger` makes the repository abort the HTTP request, which ends the
+    // stream with no error. `emit.forEach` then returns and the cancelled state
+    // below finalizes the turn without surfacing a failure to the user.
+    final stream = _repository.streamChat(
+      message: trimmed,
+      sessionId: state.currentSessionId,
+      reasoningEffort: state.reasoningEffort,
+      abortTrigger: abortCompleter.future,
     );
+
+    try {
+      await emit.forEach<ChatSseEvent>(
+        stream,
+        onData: (sseEvent) {
+          // Ignore frames that arrive after the user cancelled.
+          if (_cancelledCurrentTurn) return state;
+          return _streamReducer.applyEvent(
+            current: state,
+            assistantId: assistantId,
+            userPreview: trimmed,
+            sseEvent: sseEvent,
+          );
+        },
+        onError: (error, _) => _streamReducer.toErrorState(
+          current: state,
+          assistantId: assistantId,
+          message: error.toString(),
+        ),
+      );
+    } finally {
+      if (identical(_activeAbortCompleter, abortCompleter)) {
+        _activeAbortCompleter = null;
+      }
+    }
+
+    if (_cancelledCurrentTurn) {
+      _cancelledCurrentTurn = false;
+      emit(
+        _streamReducer.finalizeCancelledStream(
+          current: state,
+          assistantId: assistantId,
+        ),
+      );
+      return;
+    }
 
     if (state.isBusy) {
       emit(

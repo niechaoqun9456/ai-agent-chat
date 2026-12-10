@@ -71,3 +71,8 @@ final class ChatReasoningEffortChanged extends ChatEvent {
   @override
   List<Object?> get props => [effort];
 }
+
+/// Cancels an in-flight assistant response stream.
+final class ChatGenerationCancelled extends ChatEvent {
+  const ChatGenerationCancelled();
+}

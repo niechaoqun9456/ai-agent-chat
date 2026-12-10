@@ -1,11 +1,14 @@
-import 'package:ai_chat_app/bloc/chat_bloc.dart';
+import 'package:ai_chat_app/models/chat_session.dart';
 import 'package:ai_chat_app/ui/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Session sidebar rendered inline on desktop and inside a Drawer on narrow screens.
 class SessionSidebar extends StatelessWidget {
   const SessionSidebar({
-    required this.state,
+    required this.sessions,
+    required this.currentSessionId,
+    required this.isBusy,
+    required this.baseUrl,
     required this.isDrawer,
     required this.onNewSession,
     required this.onSelectSession,
@@ -16,7 +19,10 @@ class SessionSidebar extends StatelessWidget {
     super.key,
   });
 
-  final ChatState state;
+  final List<ChatSession> sessions;
+  final String? currentSessionId;
+  final bool isBusy;
+  final String baseUrl;
   final bool isDrawer;
   final VoidCallback onNewSession;
   final ValueChanged<String> onSelectSession;
@@ -54,7 +60,7 @@ class SessionSidebar extends StatelessWidget {
                       letterSpacing: 0.3,
                     ),
                   ),
-                  if (state.sessions.isNotEmpty) ...[
+                  if (sessions.isNotEmpty) ...[
                     const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -66,7 +72,7 @@ class SessionSidebar extends StatelessWidget {
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        '${state.sessions.length}',
+                        '${sessions.length}',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: palette.inkSecondary,
                           fontSize: 10.5,
@@ -86,17 +92,17 @@ class SessionSidebar extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: state.sessions.isEmpty
+              child: sessions.isEmpty
                   ? _buildEmptySessions(context, palette)
                   : ListView.builder(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 4,
                       ),
-                      itemCount: state.sessions.length,
+                      itemCount: sessions.length,
                       itemBuilder: (context, index) {
-                        final session = state.sessions[index];
-                        final selected = session.id == state.currentSessionId;
+                        final session = sessions[index];
+                        final selected = session.id == currentSessionId;
                         return _SessionItemTile(
                           title: session.title,
                           selected: selected,
@@ -184,10 +190,10 @@ class SessionSidebar extends StatelessWidget {
         child: SizedBox(
           width: double.infinity,
           child: Material(
-            color: state.isBusy ? palette.surfaceMuted : palette.surface,
+            color: isBusy ? palette.surfaceMuted : palette.surface,
             borderRadius: BorderRadius.circular(12),
             child: InkWell(
-              onTap: state.isBusy ? null : onNewSession,
+              onTap: isBusy ? null : onNewSession,
               borderRadius: BorderRadius.circular(12),
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -197,7 +203,7 @@ class SessionSidebar extends StatelessWidget {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: state.isBusy ? palette.border : palette.borderStrong,
+                    color: isBusy ? palette.border : palette.borderStrong,
                   ),
                 ),
                 child: Row(
@@ -205,13 +211,13 @@ class SessionSidebar extends StatelessWidget {
                     Icon(
                       Icons.add_rounded,
                       size: 18,
-                      color: state.isBusy ? palette.inkMuted : palette.accent,
+                      color: isBusy ? palette.inkMuted : palette.accent,
                     ),
                     const SizedBox(width: 8),
                     Text(
                       'New chat',
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: state.isBusy ? palette.inkMuted : palette.ink,
+                        color: isBusy ? palette.inkMuted : palette.ink,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -304,7 +310,7 @@ class SessionSidebar extends StatelessWidget {
                       ),
                       const SizedBox(height: 1),
                       Text(
-                        state.baseUrl,
+                        baseUrl,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(

@@ -178,6 +178,41 @@ class _MessageBubbleState extends State<MessageBubble> {
                         ),
                       ),
                     ],
+                    if (!message.isStreaming && message.isCancelled) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        key: const Key('chat_cancelled_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceMuted,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.stop_circle_outlined,
+                              size: 11,
+                              color: palette.inkMuted,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Stopped',
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    color: palette.inkMuted,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const Spacer(),
                     if (canCopy)
                       InkWell(

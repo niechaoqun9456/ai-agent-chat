@@ -139,6 +139,47 @@ class ChatStreamReducer {
     );
   }
 
+  /// Finalizes an in-flight turn cancelled by the user without showing an error banner.
+  ChatState finalizeCancelledStream({
+    required ChatState current,
+    required String assistantId,
+  }) {
+    final cleaned = <ChatMessage>[];
+    for (final msg in current.messages) {
+      if (msg.id == assistantId) {
+        if (!msg.hasOutput) {
+          continue;
+        }
+        final finalizedBlocks = _finalizeThinkingBlocks(msg.blocks).map((block) {
+          if (block is ToolCallBlock &&
+              block.trace.status == ToolCallStatus.running) {
+            return block.copyWith(
+              trace: block.trace.copyWith(
+                status: ToolCallStatus.failed,
+                result: 'Cancelled',
+              ),
+            );
+          }
+          return block;
+        }).toList();
+        cleaned.add(
+          msg.copyWith(
+            blocks: finalizedBlocks,
+            isStreaming: false,
+            isCancelled: true,
+          ),
+        );
+      } else {
+        cleaned.add(msg);
+      }
+    }
+    return current.copyWith(
+      status: cleaned.isEmpty ? ChatStatus.initial : ChatStatus.done,
+      messages: cleaned,
+      clearError: true,
+    );
+  }
+
   /// Finalizes a stream that closed cleanly without emitting a terminal `done` or `error` frame.
   ChatState finalizeIncompleteStream({
     required ChatState current,

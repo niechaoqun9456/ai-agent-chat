@@ -8,6 +8,7 @@ class ChatInputBar extends StatefulWidget {
     required this.isBusy,
     required this.showDesktopHint,
     required this.onSend,
+    this.onCancel,
     this.reasoningEffort = ReasoningEffort.high,
     this.onReasoningEffortChanged,
     super.key,
@@ -17,6 +18,7 @@ class ChatInputBar extends StatefulWidget {
   final bool isBusy;
   final bool showDesktopHint;
   final VoidCallback onSend;
+  final VoidCallback? onCancel;
   final ReasoningEffort reasoningEffort;
   final ValueChanged<ReasoningEffort>? onReasoningEffortChanged;
 
@@ -180,29 +182,35 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 SizedBox(
                   width: 36,
                   height: 36,
-                  child: FilledButton(
-                    key: const Key('chat_send_button'),
-                    onPressed: widget.isBusy ? null : widget.onSend,
-                    style: FilledButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      shape: const CircleBorder(),
-                      backgroundColor: activeSend
-                          ? palette.accent
-                          : palette.accent.withValues(alpha: 0.72),
-                      disabledBackgroundColor: palette.surfaceMuted,
-                      foregroundColor: Colors.white,
-                    ),
-                    child: widget.isBusy
-                        ? SizedBox(
-                            width: 17,
-                            height: 17,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: palette.accent,
+                  child: widget.isBusy
+                      ? Tooltip(
+                          message: 'Stop generating',
+                          child: FilledButton(
+                            key: const Key('chat_stop_button'),
+                            onPressed: widget.onCancel,
+                            style: FilledButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              shape: const CircleBorder(),
+                              backgroundColor: palette.ink,
+                              foregroundColor: palette.surface,
                             ),
-                          )
-                        : const Icon(Icons.arrow_upward_rounded, size: 19),
-                  ),
+                            child: const Icon(Icons.stop_rounded, size: 18),
+                          ),
+                        )
+                      : FilledButton(
+                          key: const Key('chat_send_button'),
+                          onPressed: widget.onSend,
+                          style: FilledButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            shape: const CircleBorder(),
+                            backgroundColor: activeSend
+                                ? palette.accent
+                                : palette.accent.withValues(alpha: 0.72),
+                            disabledBackgroundColor: palette.surfaceMuted,
+                            foregroundColor: Colors.white,
+                          ),
+                          child: const Icon(Icons.arrow_upward_rounded, size: 19),
+                        ),
                 ),
               ],
             ),

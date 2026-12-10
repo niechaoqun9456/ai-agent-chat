@@ -1,4 +1,7 @@
 import 'package:ai_chat_app/bloc/chat_bloc.dart';
+import 'package:ai_chat_app/models/chat_message.dart';
+import 'package:ai_chat_app/models/chat_session.dart';
+import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:ai_chat_app/ui/chat/widgets/base_url_dialog.dart';
 import 'package:ai_chat_app/ui/chat/widgets/chat_error_banner.dart';
 import 'package:ai_chat_app/ui/chat/widgets/chat_header.dart';
@@ -106,10 +109,191 @@ class _ChatPageState extends State<ChatPage> {
     return 'Current chat';
   }
 
+  Widget _buildSidebar({
+    required BuildContext context,
+    required bool isDrawer,
+    VoidCallback? onCollapse,
+  }) {
+    final bloc = context.read<ChatBloc>();
+    return BlocSelector<
+      ChatBloc,
+      ChatState,
+      ({
+        List<ChatSession> sessions,
+        String? currentSessionId,
+        bool isBusy,
+        String baseUrl,
+      })
+    >(
+      selector: (s) => (
+        sessions: s.sessions,
+        currentSessionId: s.currentSessionId,
+        isBusy: s.isBusy,
+        baseUrl: s.baseUrl,
+      ),
+      builder: (context, slice) {
+        return SessionSidebar(
+          sessions: slice.sessions,
+          currentSessionId: slice.currentSessionId,
+          isBusy: slice.isBusy,
+          baseUrl: slice.baseUrl,
+          isDrawer: isDrawer,
+          onCollapse: onCollapse,
+          onNewSession: () {
+            if (isDrawer) Navigator.of(context).pop();
+            bloc.add(const ChatNewSessionStarted());
+          },
+          onSelectSession: (id) {
+            if (isDrawer) Navigator.of(context).pop();
+            bloc.add(ChatSessionSelected(id));
+          },
+          onDeleteSession: (id) => bloc.add(ChatSessionDeleted(id)),
+          onRefreshSessions: () => bloc.add(const ChatSessionsLoaded()),
+          onOpenSettings: () {
+            if (isDrawer) Navigator.of(context).pop();
+            _showBaseUrlDialog(context, slice.baseUrl);
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final isDesktop = MediaQuery.sizeOf(context).width >= _desktopBreakpoint;
+    final showDesktopSidebar = isDesktop && _sidebarExpanded;
+    final bloc = context.read<ChatBloc>();
+
+    final mainStage = Column(
+      children: [
+        if (isDesktop)
+          BlocSelector<
+            ChatBloc,
+            ChatState,
+            ({String title, ChatStatus status, bool isBusy, String baseUrl})
+          >(
+            selector: (s) => (
+              title: _activeSessionTitle(s),
+              status: s.status,
+              isBusy: s.isBusy,
+              baseUrl: s.baseUrl,
+            ),
+            builder: (context, header) {
+              return ChatDesktopHeader(
+                title: header.title,
+                status: header.status,
+                isBusy: header.isBusy,
+                sidebarExpanded: _sidebarExpanded,
+                onExpandSidebar: () => setState(() => _sidebarExpanded = true),
+                onNewSession: () => bloc.add(const ChatNewSessionStarted()),
+                onOpenSettings: () =>
+                    _showBaseUrlDialog(context, header.baseUrl),
+              );
+            },
+          ),
+        BlocSelector<ChatBloc, ChatState, String?>(
+          selector: (s) =>
+              s.status == ChatStatus.error ? s.errorMessage : null,
+          builder: (context, errorMessage) {
+            if (errorMessage == null) return const SizedBox.shrink();
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _maxContentWidth),
+                child: ChatErrorBanner(
+                  message: errorMessage,
+                  onDismiss: () => bloc.add(const ChatErrorDismissed()),
+                ),
+              ),
+            );
+          },
+        ),
+        Expanded(
+          child: BlocSelector<
+            ChatBloc,
+            ChatState,
+            ({List<ChatMessage> messages, bool isBusy, String baseUrl})
+          >(
+            selector: (s) => (
+              messages: s.messages,
+              isBusy: s.isBusy,
+              baseUrl: s.baseUrl,
+            ),
+            builder: (context, stage) {
+              return Stack(
+                children: [
+                  if (stage.messages.isEmpty)
+                    EmptyChatHint(
+                      baseUrl: stage.baseUrl,
+                      onOpenSettings: () =>
+                          _showBaseUrlDialog(context, stage.baseUrl),
+                      onPromptTap: stage.isBusy
+                          ? null
+                          : (prompt) => bloc.add(ChatMessageSent(prompt)),
+                    )
+                  else
+                    ListView.builder(
+                      key: const Key('chat_message_list'),
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(0, 14, 0, 24),
+                      itemCount: stage.messages.length,
+                      itemBuilder: (context, index) {
+                        final message = stage.messages[index];
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: _maxContentWidth,
+                            ),
+                            child: MessageBubble(
+                              key: ValueKey(message.id),
+                              message: message,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  if (_showScrollToBottom && stage.messages.isNotEmpty)
+                    Positioned(
+                      right: 20,
+                      bottom: 12,
+                      child: _ScrollToBottomButton(
+                        onPressed: _animateToBottom,
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: _maxContentWidth),
+            child: BlocSelector<
+              ChatBloc,
+              ChatState,
+              ({bool isBusy, ReasoningEffort reasoningEffort})
+            >(
+              selector: (s) => (
+                isBusy: s.isBusy,
+                reasoningEffort: s.reasoningEffort,
+              ),
+              builder: (context, composer) {
+                return ChatInputBar(
+                  controller: _inputController,
+                  isBusy: composer.isBusy,
+                  showDesktopHint: isDesktop,
+                  reasoningEffort: composer.reasoningEffort,
+                  onReasoningEffortChanged: (effort) =>
+                      bloc.add(ChatReasoningEffortChanged(effort)),
+                  onSend: _sendCurrentInput,
+                  onCancel: () => bloc.add(const ChatGenerationCancelled()),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
 
     return BlocListener<ChatBloc, ChatState>(
       listenWhen: (previous, current) {
@@ -122,158 +306,54 @@ class _ChatPageState extends State<ChatPage> {
         return false;
       },
       listener: (context, state) => _scrollToBottom(),
-      child: BlocBuilder<ChatBloc, ChatState>(
-        builder: (context, state) {
-          final showDesktopSidebar = isDesktop && _sidebarExpanded;
-          final bloc = context.read<ChatBloc>();
-
-          final mainStage = Column(
-            children: [
-              if (isDesktop)
-                ChatDesktopHeader(
-                  title: _activeSessionTitle(state),
-                  status: state.status,
-                  isBusy: state.isBusy,
-                  sidebarExpanded: _sidebarExpanded,
-                  onExpandSidebar: () =>
-                      setState(() => _sidebarExpanded = true),
-                  onNewSession: () => bloc.add(const ChatNewSessionStarted()),
-                  onOpenSettings: () =>
-                      _showBaseUrlDialog(context, state.baseUrl),
-                ),
-              if (state.status == ChatStatus.error &&
-                  state.errorMessage != null)
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: _maxContentWidth,
-                    ),
-                    child: ChatErrorBanner(
-                      message: state.errorMessage!,
-                      onDismiss: () => bloc.add(const ChatErrorDismissed()),
-                    ),
+      child: Scaffold(
+        backgroundColor: palette.canvas,
+        appBar: isDesktop
+            ? null
+            : PreferredSize(
+                preferredSize: const Size.fromHeight(kToolbarHeight),
+                child: BlocSelector<
+                  ChatBloc,
+                  ChatState,
+                  ({ChatStatus status, bool isBusy, String baseUrl})
+                >(
+                  selector: (s) => (
+                    status: s.status,
+                    isBusy: s.isBusy,
+                    baseUrl: s.baseUrl,
                   ),
-                ),
-              Expanded(
-                child: Stack(
-                  children: [
-                    if (state.messages.isEmpty)
-                      EmptyChatHint(
-                        baseUrl: state.baseUrl,
-                        onOpenSettings: () =>
-                            _showBaseUrlDialog(context, state.baseUrl),
-                        onPromptTap: state.isBusy
-                            ? null
-                            : (prompt) => bloc.add(ChatMessageSent(prompt)),
-                      )
-                    else
-                      ListView.builder(
-                        key: const Key('chat_message_list'),
-                        controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(0, 14, 0, 24),
-                        itemCount: state.messages.length,
-                        itemBuilder: (context, index) {
-                          return Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxWidth: _maxContentWidth,
-                              ),
-                              child: MessageBubble(
-                                message: state.messages[index],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    if (_showScrollToBottom && state.messages.isNotEmpty)
-                      Positioned(
-                        right: 20,
-                        bottom: 12,
-                        child: _ScrollToBottomButton(
-                          onPressed: _animateToBottom,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: _maxContentWidth),
-                  child: ChatInputBar(
-                    controller: _inputController,
-                    isBusy: state.isBusy,
-                    showDesktopHint: isDesktop,
-                    reasoningEffort: state.reasoningEffort,
-                    onReasoningEffortChanged: (effort) =>
-                        bloc.add(ChatReasoningEffortChanged(effort)),
-                    onSend: _sendCurrentInput,
-                  ),
-                ),
-              ),
-            ],
-          );
-
-          return Scaffold(
-            backgroundColor: palette.canvas,
-            appBar: isDesktop
-                ? null
-                : ChatMobileAppBar(
-                    isBusy: state.isBusy,
-                    status: state.status,
-                    onNewSession: () => bloc.add(const ChatNewSessionStarted()),
-                    onOpenSettings: () =>
-                        _showBaseUrlDialog(context, state.baseUrl),
-                  ),
-            drawer: isDesktop
-                ? null
-                : Drawer(
-                    backgroundColor: palette.sidebar,
-                    surfaceTintColor: Colors.transparent,
-                    child: SessionSidebar(
-                      state: state,
-                      isDrawer: true,
-                      onNewSession: () {
-                        Navigator.of(context).pop();
-                        bloc.add(const ChatNewSessionStarted());
-                      },
-                      onSelectSession: (id) {
-                        Navigator.of(context).pop();
-                        bloc.add(ChatSessionSelected(id));
-                      },
-                      onDeleteSession: (id) => bloc.add(ChatSessionDeleted(id)),
-                      onRefreshSessions: () =>
-                          bloc.add(const ChatSessionsLoaded()),
-                      onOpenSettings: () {
-                        Navigator.of(context).pop();
-                        _showBaseUrlDialog(context, state.baseUrl);
-                      },
-                    ),
-                  ),
-            body: SafeArea(
-              child: Row(
-                children: [
-                  if (showDesktopSidebar)
-                    SessionSidebar(
-                      state: state,
-                      isDrawer: false,
-                      onCollapse: () =>
-                          setState(() => _sidebarExpanded = false),
+                  builder: (context, bar) {
+                    return ChatMobileAppBar(
+                      isBusy: bar.isBusy,
+                      status: bar.status,
                       onNewSession: () =>
                           bloc.add(const ChatNewSessionStarted()),
-                      onSelectSession: (id) =>
-                          bloc.add(ChatSessionSelected(id)),
-                      onDeleteSession: (id) => bloc.add(ChatSessionDeleted(id)),
-                      onRefreshSessions: () =>
-                          bloc.add(const ChatSessionsLoaded()),
                       onOpenSettings: () =>
-                          _showBaseUrlDialog(context, state.baseUrl),
-                    ),
-                  Expanded(child: mainStage),
-                ],
+                          _showBaseUrlDialog(context, bar.baseUrl),
+                    );
+                  },
+                ),
               ),
-            ),
-          );
-        },
+        drawer: isDesktop
+            ? null
+            : Drawer(
+                backgroundColor: palette.sidebar,
+                surfaceTintColor: Colors.transparent,
+                child: _buildSidebar(context: context, isDrawer: true),
+              ),
+        body: SafeArea(
+          child: Row(
+            children: [
+              if (showDesktopSidebar)
+                _buildSidebar(
+                  context: context,
+                  isDrawer: false,
+                  onCollapse: () => setState(() => _sidebarExpanded = false),
+                ),
+              Expanded(child: mainStage),
+            ],
+          ),
+        ),
       ),
     );
   }

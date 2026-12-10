@@ -25,6 +25,7 @@ abstract class ChatRepository {
     required String message,
     String? sessionId,
     ReasoningEffort reasoningEffort = ReasoningEffort.high,
+    Future<void>? abortTrigger,
   });
 }
 
@@ -123,10 +124,15 @@ class HttpChatRepository implements ChatRepository {
     required String message,
     String? sessionId,
     ReasoningEffort reasoningEffort = ReasoningEffort.high,
+    Future<void>? abortTrigger,
   }) async* {
-    // Use http.Request + client.send() so SSE frames stream incrementally
-    // instead of buffering the entire response body.
-    final request = http.Request('POST', _uri('/api/chat/stream'))
+    // Use AbortableRequest + client.send() so SSE frames stream incrementally
+    // and user-initiated cancellation aborts the underlying HTTP connection.
+    final request = http.AbortableRequest(
+      'POST',
+      _uri('/api/chat/stream'),
+      abortTrigger: abortTrigger,
+    )
       ..headers['Content-Type'] = 'application/json'
       ..headers['Accept'] = 'text/event-stream'
       ..body = jsonEncode({
@@ -140,6 +146,8 @@ class HttpChatRepository implements ChatRepository {
     final http.StreamedResponse response;
     try {
       response = await _httpClient.send(request);
+    } on http.RequestAbortedException {
+      return;
     } catch (e) {
       throw ChatApiException('Cannot reach server ($_baseUrl): $e');
     }
@@ -152,6 +160,12 @@ class HttpChatRepository implements ChatRepository {
       );
     }
 
-    yield* parseSseByteStream(response.stream);
+    try {
+      await for (final event in parseSseByteStream(response.stream)) {
+        yield event;
+      }
+    } on http.RequestAbortedException {
+      return;
+    }
   }
 }

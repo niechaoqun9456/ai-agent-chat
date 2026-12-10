@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:ai_chat_app/bloc/chat_bloc.dart';
@@ -30,6 +31,7 @@ void main() {
           () => repository.streamChat(
             message: 'Beijing weather',
             sessionId: null,
+            abortTrigger: any(named: 'abortTrigger'),
           ),
         ).thenAnswer(
           (_) => Stream<ChatSseEvent>.fromIterable(const [
@@ -96,7 +98,11 @@ void main() {
       'SSE error path removes empty assistant placeholder',
       build: () {
         when(
-          () => repository.streamChat(message: 'hello', sessionId: null),
+          () => repository.streamChat(
+            message: 'hello',
+            sessionId: null,
+            abortTrigger: any(named: 'abortTrigger'),
+          ),
         ).thenAnswer(
           (_) => Stream<ChatSseEvent>.fromIterable(const [
             SessionSseEvent(sessionId: 'sess_err'),
@@ -125,7 +131,11 @@ void main() {
       'mid-stream network error keeps partial reply',
       build: () {
         when(
-          () => repository.streamChat(message: 'tell a story', sessionId: null),
+          () => repository.streamChat(
+            message: 'tell a story',
+            sessionId: null,
+            abortTrigger: any(named: 'abortTrigger'),
+          ),
         ).thenAnswer((_) async* {
           yield const TokenSseEvent(delta: 'Once upon a time');
           throw ChatApiException('network disconnected');
@@ -186,6 +196,7 @@ void main() {
           () => repository.streamChat(
             message: 'Compare Shanghai and Tokyo',
             sessionId: null,
+            abortTrigger: any(named: 'abortTrigger'),
           ),
         ).thenAnswer(
           (_) => Stream<ChatSseEvent>.fromIterable(const [
@@ -256,6 +267,7 @@ void main() {
             message: 'hard problem',
             sessionId: null,
             reasoningEffort: ReasoningEffort.max,
+            abortTrigger: any(named: 'abortTrigger'),
           ),
         ).thenAnswer(
           (_) => Stream<ChatSseEvent>.fromIterable(const [
@@ -278,6 +290,7 @@ void main() {
             message: 'hard problem',
             sessionId: null,
             reasoningEffort: ReasoningEffort.max,
+            abortTrigger: any(named: 'abortTrigger'),
           ),
         ).called(1);
       },
@@ -422,6 +435,57 @@ void main() {
       );
     });
 
+    test('decodes the cancelled flag on a stopped assistant turn', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'session': {
+                'id': 's_stop',
+                'title': 'Stopped',
+                'created_at': '2026-12-10',
+                'updated_at': '2026-12-10',
+              },
+              'messages': [
+                {
+                  'id': 'msg_1',
+                  'role': 'user',
+                  'blocks': [
+                    {'type': 'text', 'id': 'text_1', 'content': 'Plan a trip'},
+                  ],
+                },
+                {
+                  'id': 'msg_2',
+                  'role': 'assistant',
+                  'cancelled': true,
+                  'blocks': [
+                    {
+                      'type': 'thinking',
+                      'id': 'think_2',
+                      'content': 'Started planning, then stopped.',
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final repo = HttpChatRepository(
+        baseUrl: 'http://127.0.0.1:8000',
+        httpClient: mockClient,
+      );
+      final messages = await repo.getSessionMessages('s_stop');
+
+      expect(messages.last.isCancelled, isTrue);
+      expect(messages.last.isStreaming, isFalse);
+      expect(messages.last.content, isEmpty);
+      expect(messages.last.blocks.single, isA<ThinkingBlock>());
+    });
+
     test('streamChat sends thinking and reasoning_effort payload per effort choice', () async {
       final capturedBodies = <Map<String, dynamic>>[];
       final mockClient = MockClient.streaming((request, bodyStream) async {
@@ -451,6 +515,69 @@ void main() {
       expect(capturedBodies[0].containsKey('reasoning_effort'), isFalse);
       expect(capturedBodies[1]['thinking'], true);
       expect(capturedBodies[1]['reasoning_effort'], 'max');
+    });
+
+    test('ChatGenerationCancelled aborts in-flight stream and preserves partial output', () async {
+      final controller = StreamController<ChatSseEvent>();
+      addTearDown(() => unawaited(controller.close()));
+      var abortFired = false;
+
+      when(
+        () => repository.streamChat(
+          message: 'long answer',
+          sessionId: null,
+          abortTrigger: any(named: 'abortTrigger'),
+        ),
+      ).thenAnswer((invocation) {
+        final trigger = invocation.namedArguments[#abortTrigger] as Future<void>?;
+        // Mirror HttpChatRepository: aborting closes the response stream.
+        trigger?.whenComplete(() {
+          abortFired = true;
+          unawaited(controller.close());
+        });
+        return controller.stream;
+      });
+
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+
+      bloc.add(const ChatMessageSent('long answer'));
+      await Future<void>.delayed(Duration.zero);
+
+      controller.add(
+        const ToolCallSseEvent(id: 'tc_run', name: 'get_weather', arguments: '{"city":"Beijing"}'),
+      );
+      controller.add(const TokenSseEvent(delta: 'Partial answer'));
+      await Future<void>.delayed(Duration.zero);
+      expect(bloc.state.status, ChatStatus.streaming);
+
+      bloc.add(const ChatGenerationCancelled());
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(abortFired, isTrue);
+      expect(bloc.state.status, ChatStatus.done);
+      expect(bloc.state.errorMessage, isNull);
+      final assistant = bloc.state.messages.last;
+      expect(assistant.isStreaming, isFalse);
+      expect(assistant.isCancelled, isTrue);
+      expect(assistant.content, 'Partial answer');
+      expect(assistant.toolCalls.single.status, ToolCallStatus.failed);
+      expect(assistant.toolCalls.single.result, 'Cancelled');
+    });
+
+    test('HttpChatRepository swallows RequestAbortedException on user cancel', () async {
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        throw http.RequestAbortedException(request.url);
+      });
+      final repo = HttpChatRepository(
+        baseUrl: 'http://127.0.0.1:8000',
+        httpClient: mockClient,
+      );
+      final abort = Completer<void>()..complete();
+      final events = await repo
+          .streamChat(message: 'abort me', abortTrigger: abort.future)
+          .toList();
+      expect(events, isEmpty);
     });
   });
 }

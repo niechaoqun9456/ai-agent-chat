@@ -7,6 +7,8 @@ import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_sse_event.dart';
 import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:ai_chat_app/ui/chat/chat_page.dart';
+import 'package:ai_chat_app/ui/chat/widgets/message_bubble.dart';
+import 'package:ai_chat_app/ui/chat/widgets/session_sidebar.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +33,7 @@ void main() {
       () => repository.streamChat(
         message: "What's the weather in Beijing?",
         sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).thenAnswer((_) => controller.stream);
 
@@ -107,7 +110,11 @@ void main() {
       ),
     );
     when(
-      () => repository.streamChat(message: 'Latest question', sessionId: 'long_session'),
+      () => repository.streamChat(
+        message: 'Latest question',
+        sessionId: 'long_session',
+        abortTrigger: any(named: 'abortTrigger'),
+      ),
     ).thenAnswer((_) => controller.stream);
 
     final bloc = ChatBloc(repository: repository)
@@ -175,6 +182,7 @@ void main() {
       () => repository.streamChat(
         message: 'trigger error',
         sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).thenAnswer(
       (_) => Stream<ChatSseEvent>.fromIterable(const [
@@ -244,6 +252,7 @@ void main() {
       () => repository.streamChat(
         message: "What's the weather in Beijing today?",
         sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).thenAnswer(
       (_) => Stream<ChatSseEvent>.fromIterable(const [
@@ -291,6 +300,7 @@ void main() {
       () => repository.streamChat(
         message: 'Show a temperature conversion example',
         sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).thenAnswer((_) => controller.stream);
 
@@ -361,6 +371,7 @@ void main() {
       () => repository.streamChat(
         message: 'Shanghai vs Tokyo temp diff?',
         sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).thenAnswer((_) => controller.stream);
 
@@ -406,10 +417,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('Called get_weather'), findsOneWidget);
 
-    // Step 3: Second thinking block streams interleaved after tool result
+    // Step 3: Second thinking block streams interleaved after tool result.
+    // Scoped BlocSelector rebuilds settle on the following frame.
     controller.add(
       const ThinkingSseEvent(delta: 'Compute Fahrenheit delta without +32.'),
     );
+    await tester.pump();
     await tester.pump();
     expect(
       find.text('Compute Fahrenheit delta without +32.▍'),
@@ -440,6 +453,7 @@ void main() {
         message: 'Quick ping',
         sessionId: any(named: 'sessionId'),
         reasoningEffort: ReasoningEffort.off,
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).thenAnswer(
       (_) => Stream<ChatSseEvent>.fromIterable(const [
@@ -484,7 +498,102 @@ void main() {
         message: 'Quick ping',
         sessionId: null,
         reasoningEffort: ReasoningEffort.off,
+        abortTrigger: any(named: 'abortTrigger'),
       ),
     ).called(1);
+  });
+
+  testWidgets('token streaming rebuilds only the message list, not the sidebar',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = StreamController<ChatSseEvent>();
+    addTearDown(() => unawaited(controller.close()));
+
+    when(
+      () => repository.streamChat(
+        message: 'Explain SSE',
+        sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
+      ),
+    ).thenAnswer((_) => controller.stream);
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('chat_input_field')), 'Explain SSE');
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pump();
+
+    final sidebarBefore = tester.widget<SessionSidebar>(find.byType(SessionSidebar));
+    final bubbleBefore = tester.widget<MessageBubble>(find.byType(MessageBubble).last);
+
+    controller.add(const TokenSseEvent(delta: 'Server-Sent '));
+    await tester.pump();
+    await tester.pump();
+
+    final sidebarAfter = tester.widget<SessionSidebar>(find.byType(SessionSidebar));
+    final bubbleAfter = tester.widget<MessageBubble>(find.byType(MessageBubble).last);
+
+    // Sidebar element was never updated: its widget instance is identical.
+    expect(identical(sidebarBefore, sidebarAfter), isTrue);
+    // Message list did rebuild with the streamed token.
+    expect(identical(bubbleBefore, bubbleAfter), isFalse);
+    expect(find.text('Server-Sent ▍'), findsOneWidget);
+  });
+
+  testWidgets('stop button cancels streaming and preserves partial text without error banner',
+      (tester) async {
+    final controller = StreamController<ChatSseEvent>();
+    addTearDown(() => unawaited(controller.close()));
+    var aborted = false;
+
+    when(
+      () => repository.streamChat(
+        message: 'Write a long essay',
+        sessionId: any(named: 'sessionId'),
+        abortTrigger: any(named: 'abortTrigger'),
+      ),
+    ).thenAnswer((invocation) {
+      final trigger = invocation.namedArguments[#abortTrigger] as Future<void>?;
+      // Mirror HttpChatRepository: aborting closes the response stream.
+      trigger?.whenComplete(() {
+        aborted = true;
+        unawaited(controller.close());
+      });
+      return controller.stream;
+    });
+
+    await tester.pumpWidget(
+      AiChatApp(repository: repository, loadInitialSessions: false),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('chat_input_field')),
+      'Write a long essay',
+    );
+    await tester.tap(find.byKey(const Key('chat_send_button')));
+    await tester.pump();
+
+    expect(find.byKey(const Key('chat_stop_button')), findsOneWidget);
+    expect(find.byKey(const Key('chat_send_button')), findsNothing);
+
+    controller.add(const TokenSseEvent(delta: 'First paragraph'));
+    await tester.pump();
+    expect(find.text('First paragraph▍'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('chat_stop_button')));
+    await tester.pumpAndSettle();
+
+    expect(aborted, isTrue);
+    expect(find.text('First paragraph'), findsOneWidget);
+    expect(find.byKey(const Key('chat_cancelled_badge')), findsOneWidget);
+    expect(find.text('Stopped'), findsOneWidget);
+    expect(find.byKey(const Key('chat_send_button')), findsOneWidget);
+    expect(find.byKey(const Key('chat_error_banner')), findsNothing);
   });
 }

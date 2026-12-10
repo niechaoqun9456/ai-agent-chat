@@ -143,6 +143,7 @@ class ChatMessage extends Equatable {
     required this.role,
     this.blocks = const [],
     this.isStreaming = false,
+    this.isCancelled = false,
   });
 
   factory ChatMessage.user({
@@ -193,6 +194,7 @@ class ChatMessage extends Equatable {
       id: (json['id'] as String?) ?? '',
       role: role,
       blocks: parsedBlocks,
+      isCancelled: (json['cancelled'] as bool?) ?? false,
     );
   }
 
@@ -200,6 +202,9 @@ class ChatMessage extends Equatable {
   final MessageRole role;
   final List<MessageBlock> blocks;
   final bool isStreaming;
+
+  /// True when the user stopped this reply before it completed.
+  final bool isCancelled;
 
   String get content => blocks
       .whereType<TextBlock>()
@@ -218,15 +223,17 @@ class ChatMessage extends Equatable {
   ChatMessage copyWith({
     List<MessageBlock>? blocks,
     bool? isStreaming,
+    bool? isCancelled,
   }) {
     return ChatMessage(
       id: id,
       role: role,
       blocks: blocks ?? this.blocks,
       isStreaming: isStreaming ?? this.isStreaming,
+      isCancelled: isCancelled ?? this.isCancelled,
     );
   }
 
   @override
-  List<Object?> get props => [id, role, blocks, isStreaming];
+  List<Object?> get props => [id, role, blocks, isStreaming, isCancelled];
 }
