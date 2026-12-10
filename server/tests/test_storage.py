@@ -116,6 +116,7 @@ def test_migrates_legacy_db_missing_reasoning_and_is_error_columns(tmp_path: Pat
     assert old_msgs[0].content == "Old answer"
     assert old_msgs[0].reasoning_content is None
     assert old_msgs[0].is_error is False
+    assert old_msgs[0].is_cancelled is False
     # Legacy OpenAI-shaped tool_calls_json is deserialized into ToolCall seamlessly.
     assert old_msgs[1].tool_calls == (
         ToolCall(id="legacy_tc_1", name="get_weather", arguments='{"city":"Tokyo"}'),
@@ -139,3 +140,13 @@ def test_migrates_legacy_db_missing_reasoning_and_is_error_columns(tmp_path: Pat
     assert updated_msgs[-2].reasoning_content == "Checked carefully."
     assert updated_msgs[-2].to_llm_message().reasoning == "Checked carefully."
     assert updated_msgs[-1].is_error is True
+
+    cancelled = store.append_message(
+        "s_old",
+        role="assistant",
+        content="",
+        reasoning_content="Stopped mid-thought.",
+        is_cancelled=True,
+    )
+    assert cancelled.is_cancelled is True
+    assert store.get_messages("s_old")[-1].is_cancelled is True

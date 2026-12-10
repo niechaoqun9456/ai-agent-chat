@@ -6,6 +6,7 @@ Adding a tool requires only a single module that defines a `Tool` instance
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from collections.abc import Callable
@@ -15,6 +16,9 @@ from typing import Any, Generic, TypeVar
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 TArgs = TypeVar("TArgs", bound="ToolArgs")
+
+DEFAULT_TOOL_TIMEOUT_SECONDS = 15.0
+DEFAULT_MAX_TOOL_OUTPUT_CHARS = 16_000
 
 
 class ToolArgs(BaseModel):
@@ -70,10 +74,17 @@ class Tool(Generic[TArgs]):
 
 
 class ToolRegistry:
-    """Stores available tools and executes calls with structured error backfill."""
+    """Stores available tools and executes calls with timeout, truncation, and error backfill."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        default_timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
+        max_output_chars: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+    ) -> None:
         self._tools: dict[str, Tool[Any]] = {}
+        self._default_timeout_seconds = default_timeout_seconds
+        self._max_output_chars = max_output_chars
 
     def register(self, tool: Tool[Any]) -> None:
         self._tools[tool.name] = tool
@@ -82,11 +93,18 @@ class ToolRegistry:
         """Return OpenAI-format tool definitions for LLM requests."""
         return [tool.to_openai_schema() for tool in self._tools.values()]
 
-    async def execute(self, name: str, raw_arguments: str) -> ToolExecutionResult:
+    async def execute(
+        self,
+        name: str,
+        raw_arguments: str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> ToolExecutionResult:
         """Execute a tool by name, returning errors as JSON payloads for the model.
 
-        Tool failures are never raised out of the agent loop so the model can
-        inspect the error, adjust arguments, or explain the failure to the user.
+        Sync handlers are offloaded to a worker thread so blocking I/O or CPU
+        work never stalls the FastAPI event loop. Timeouts and unexpected errors
+        are converted into structured error payloads rather than crashing the loop.
         """
         tool = self._tools.get(name)
         if tool is None:
@@ -109,10 +127,28 @@ class ToolRegistry:
                 is_error=True,
             )
 
-        try:
-            result = tool.handler(validated_args)
+        effective_timeout = (
+            self._default_timeout_seconds if timeout_seconds is None else timeout_seconds
+        )
+
+        async def _invoke() -> Any:
+            if inspect.iscoroutinefunction(tool.handler):
+                return await tool.handler(validated_args)
+            result = await asyncio.to_thread(tool.handler, validated_args)
             if inspect.isawaitable(result):
-                result = await result
+                return await result
+            return result
+
+        try:
+            result = await asyncio.wait_for(_invoke(), timeout=effective_timeout)
+        except TimeoutError:
+            return ToolExecutionResult(
+                output=json.dumps(
+                    {"error": f"Tool '{name}' timed out after {effective_timeout:g}s"},
+                    ensure_ascii=False,
+                ),
+                is_error=True,
+            )
         except Exception as exc:  # noqa: BLE001 — return tool errors to the model instead of aborting the loop
             return ToolExecutionResult(
                 output=json.dumps(
@@ -123,6 +159,10 @@ class ToolRegistry:
             )
 
         serialized = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        if len(serialized) > self._max_output_chars:
+            suffix = "… [truncated]"
+            keep = max(0, self._max_output_chars - len(suffix))
+            serialized = serialized[:keep] + suffix
         return ToolExecutionResult(output=serialized, is_error=False)
 
 

@@ -18,13 +18,14 @@ def build_timeline_messages(records: list[MessageRecord]) -> list[dict[str, Any]
     pending_blocks: list[dict[str, Any]] = []
     tool_blocks_by_id: dict[str, dict[str, Any]] = {}
 
-    def flush_assistant(message_id: str) -> None:
+    def flush_assistant(message_id: str, *, cancelled: bool = False) -> None:
         if not pending_blocks:
             return
         messages.append(
             {
                 "id": message_id,
                 "role": "assistant",
+                "cancelled": cancelled,
                 "blocks": list(pending_blocks),
             }
         )
@@ -92,7 +93,7 @@ def build_timeline_messages(records: list[MessageRecord]) -> list[dict[str, Any]
                         "content": content,
                     }
                 )
-            flush_assistant(f"msg_{record.id}")
+            flush_assistant(f"msg_{record.id}", cancelled=record.is_cancelled)
             continue
 
         if record.role == "tool":

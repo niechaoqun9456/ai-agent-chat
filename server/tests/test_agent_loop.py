@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from app.agent.events import (
     DoneEvent,
@@ -16,6 +17,7 @@ from app.agent.events import (
     ToolResultEvent,
 )
 from app.agent.loop import AgentLoop
+from app.agent.timeline import build_timeline_messages
 from app.llm.client import (
     LLMMessage,
     LLMStreamChunk,
@@ -441,7 +443,7 @@ async def test_deepseek_client_sends_thinking_params_and_extracts_reasoning_delt
     assert captured_kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
     assert "reasoning_effort" not in captured_kwargs
 
-    # Per-request override: switching effort to max.
+    # Per-request override: switch effort to max.
     captured_kwargs.clear()
     _ = [
         c
@@ -454,3 +456,248 @@ async def test_deepseek_client_sends_thinking_params_and_extracts_reasoning_delt
     ]
     assert captured_kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
     assert captured_kwargs["reasoning_effort"] == "max"
+
+
+async def test_per_session_lock_serializes_same_session_and_allows_parallel_sessions(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from collections.abc import AsyncIterator
+
+    store = SQLiteSessionStore(tmp_path / "locks.db")
+    s1 = store.create_session(title="Shared")
+    s2 = store.create_session(title="Other")
+
+    s1_turn1_in_tool = asyncio.Event()
+    release_s1_turn1 = asyncio.Event()
+    s2_started = asyncio.Event()
+
+    async def gated_tool(_args: EmptyArgs) -> str:
+        s1_turn1_in_tool.set()
+        await release_s1_turn1.wait()
+        return "done"
+
+    registry = ToolRegistry()
+    registry.register(Tool(name="gated_tool", description="Pauses until released.", handler=gated_tool))
+
+    class MultiSessionLLM:
+        async def stream_chat(
+            self,
+            messages: list[LLMMessage],
+            tools: list[dict[str, Any]],
+            *,
+            thinking_enabled: bool | None = None,
+            reasoning_effort: str | None = None,
+        ) -> AsyncIterator[LLMStreamChunk]:
+            last = messages[-1]
+            if last.role == "user" and last.content == "turn1":
+                yield LLMStreamChunk(
+                    tool_call_deltas=[ToolCallDelta(index=0, id="c1", name="gated_tool", arguments="{}")]
+                )
+                yield LLMStreamChunk(finish_reason="tool_calls")
+            elif last.role == "tool":
+                yield LLMStreamChunk(content_delta="reply1")
+                yield LLMStreamChunk(finish_reason="stop")
+            elif last.role == "user" and last.content == "turn2":
+                yield LLMStreamChunk(content_delta="reply2")
+                yield LLMStreamChunk(finish_reason="stop")
+            else:
+                s2_started.set()
+                yield LLMStreamChunk(content_delta="other_session_reply")
+                yield LLMStreamChunk(finish_reason="stop")
+
+    loop = AgentLoop(llm_client=MultiSessionLLM(), tool_registry=registry, store=store)
+
+    async def collect(msg: str, sid: str) -> list[object]:
+        return [ev async for ev in loop.run_turn(msg, session_id=sid)]
+
+    t1 = asyncio.create_task(collect("turn1", s1.id))
+    await asyncio.wait_for(s1_turn1_in_tool.wait(), timeout=2.0)
+
+    # Start a second turn on the SAME session and a turn on a DIFFERENT session while t1 is mid-tool.
+    t2_same = asyncio.create_task(collect("turn2", s1.id))
+    t3_other = asyncio.create_task(collect("other", s2.id))
+
+    # Different session must NOT be blocked by s1's lock.
+    await asyncio.wait_for(s2_started.wait(), timeout=2.0)
+    await asyncio.wait_for(t3_other, timeout=2.0)
+    assert not t2_same.done()
+
+    release_s1_turn1.set()
+    await asyncio.wait_for(asyncio.gather(t1, t2_same), timeout=2.0)
+
+    # Strict non-interleaved sequence in SQLite for s1 and zero leaked locks.
+    roles = [m.role for m in store.get_messages(s1.id)]
+    assert roles == ["user", "assistant", "tool", "assistant", "user", "assistant"]
+    assert loop._session_locks.active_lock_count == 0
+
+
+async def test_parallel_tool_execution_timeout_and_truncation(tmp_path: Path) -> None:
+    import asyncio
+    import time
+
+    store = SQLiteSessionStore(tmp_path / "parallel.db")
+    registry = ToolRegistry(default_timeout_seconds=0.15, max_output_chars=40)
+
+    async def slow_ok(_args: EmptyArgs) -> str:
+        await asyncio.sleep(0.06)
+        return "x" * 100
+
+    def slow_sync_hang(_args: EmptyArgs) -> str:
+        time.sleep(0.3)
+        return "never"
+
+    registry.register(Tool(name="slow_a", description="Slow tool A", handler=slow_ok))
+    registry.register(Tool(name="slow_b", description="Slow tool B", handler=slow_ok))
+    registry.register(Tool(name="hang", description="Times out", handler=slow_sync_hang))
+
+    fake_llm = FakeLLMClient(
+        script=[
+            [
+                LLMStreamChunk(
+                    tool_call_deltas=[
+                        ToolCallDelta(index=0, id="tc_a", name="slow_a", arguments="{}"),
+                        ToolCallDelta(index=1, id="tc_b", name="slow_b", arguments="{}"),
+                    ]
+                ),
+                LLMStreamChunk(finish_reason="tool_calls"),
+            ],
+            [LLMStreamChunk(content_delta="All done."), LLMStreamChunk(finish_reason="stop")],
+        ]
+    )
+    loop = AgentLoop(llm_client=fake_llm, tool_registry=registry, store=store)
+
+    t0 = time.monotonic()
+    events = [ev async for ev in loop.run_turn("run parallel")]
+    elapsed = time.monotonic() - t0
+
+    results = [ev for ev in events if isinstance(ev, ToolResultEvent)]
+    assert [r.id for r in results] == ["tc_a", "tc_b"]
+    # Ran concurrently (2 * 0.06s sequential would be >= 0.12s).
+    assert elapsed < 0.115
+    assert all(len(r.result) <= 40 and r.result.endswith("… [truncated]") for r in results)
+
+    timeout_res = await registry.execute("hang", "{}")
+    assert timeout_res.is_error is True
+    assert "timed out" in timeout_res.output
+
+
+async def test_cancellation_mid_text_persists_partial_and_mid_tool_avoids_orphan_rows(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    store = SQLiteSessionStore(tmp_path / "cancel.db")
+
+    # 1. Cancel mid-text stream -> stops early, no DoneEvent, partial text persisted.
+    seen_chunks = 0
+
+    async def cancel_after_first() -> bool:
+        return seen_chunks >= 1
+
+    class MultiChunkLLM:
+        async def stream_chat(self, messages, tools, *, thinking_enabled=None, reasoning_effort=None):
+            nonlocal seen_chunks
+            for token in ["Hello ", "world ", "never sent"]:
+                yield LLMStreamChunk(content_delta=token)
+                seen_chunks += 1
+            yield LLMStreamChunk(finish_reason="stop")
+
+    loop = AgentLoop(llm_client=MultiChunkLLM(), tool_registry=ToolRegistry(), store=store)
+    events = [ev async for ev in loop.run_turn("say hi", is_cancelled=cancel_after_first)]
+    sid = events[0].session_id  # type: ignore[union-attr]
+    assert not any(isinstance(e, DoneEvent) for e in events)
+    assert [e.delta for e in events if isinstance(e, TokenEvent)] == ["Hello "]
+    saved = store.get_messages(sid)
+    assert [(m.role, m.content) for m in saved] == [("user", "say hi"), ("assistant", "Hello ")]
+
+    # 2. Cancel during tool execution -> no orphaned assistant(tool_calls) row in SQLite.
+    cancel_flag = False
+
+    async def trigger_cancel_tool(_args: EmptyArgs) -> str:
+        nonlocal cancel_flag
+        await asyncio.sleep(0.01)
+        cancel_flag = True
+        return "tool output"
+
+    registry = ToolRegistry()
+    registry.register(Tool(name="cancel_tool", description="Cancels turn", handler=trigger_cancel_tool))
+
+    fake_llm = FakeLLMClient(
+        script=[
+            [
+                LLMStreamChunk(
+                    tool_call_deltas=[ToolCallDelta(index=0, id="tc_c", name="cancel_tool", arguments="{}")]
+                ),
+                LLMStreamChunk(finish_reason="tool_calls"),
+            ]
+        ]
+    )
+    loop2 = AgentLoop(llm_client=fake_llm, tool_registry=registry, store=store)
+    s_tool = store.create_session(title="Cancel tool")
+
+    async def check_cancel() -> bool:
+        return cancel_flag
+
+    tool_events = [
+        ev async for ev in loop2.run_turn("run tool", session_id=s_tool.id, is_cancelled=check_cancel)
+    ]
+    assert any(isinstance(e, ToolCallEvent) for e in tool_events)
+    assert not any(isinstance(e, DoneEvent) for e in tool_events)
+    # Only the user message should remain; no orphaned assistant(tool_calls) row.
+    assert [m.role for m in store.get_messages(s_tool.id)] == ["user"]
+
+
+async def test_cancelled_reasoning_only_partial_survives_reload_but_stays_out_of_model_context(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteSessionStore(tmp_path / "cancel_think.db")
+    seen_chunks = 0
+
+    async def cancel_after_first_reasoning_chunk() -> bool:
+        return seen_chunks >= 1
+
+    class ReasoningOnlyLLM:
+        async def stream_chat(self, messages, tools, *, thinking_enabled=None, reasoning_effort=None):
+            nonlocal seen_chunks
+            for token in ["Weigh the options. ", "Then answer."]:
+                yield LLMStreamChunk(reasoning_delta=token)
+                seen_chunks += 1
+            yield LLMStreamChunk(content_delta="never sent")
+            yield LLMStreamChunk(finish_reason="stop")
+
+    loop = AgentLoop(llm_client=ReasoningOnlyLLM(), tool_registry=ToolRegistry(), store=store)
+    events = [
+        ev
+        async for ev in loop.run_turn(
+            "think it through", is_cancelled=cancel_after_first_reasoning_chunk
+        )
+    ]
+    sid = events[0].session_id  # type: ignore[union-attr]
+    assert not any(isinstance(e, DoneEvent) for e in events)
+
+    # The thinking that streamed before cancellation is stored for display.
+    saved = store.get_messages(sid)
+    assert [(m.role, m.content, m.reasoning_content, m.is_cancelled) for m in saved] == [
+        ("user", "think it through", None, False),
+        ("assistant", "", "Weigh the options. ", True),
+    ]
+
+    # Reloaded history renders it as a thinking block with no answer text.
+    timeline = build_timeline_messages(saved)
+    assert [m["role"] for m in timeline] == ["user", "assistant"]
+    assert timeline[1]["cancelled"] is True
+    assert [b["type"] for b in timeline[1]["blocks"]] == ["thinking"]
+    assert timeline[1]["blocks"][0]["content"] == "Weigh the options. "
+
+    # A follow-up turn must not send that answer-less assistant row to the provider.
+    follow = FakeLLMClient(
+        script=[[LLMStreamChunk(content_delta="ok"), LLMStreamChunk(finish_reason="stop")]]
+    )
+    loop2 = AgentLoop(llm_client=follow, tool_registry=ToolRegistry(), store=store)
+    _ = [ev async for ev in loop2.run_turn("continue", session_id=sid)]
+    sent: list[LLMMessage] = follow.recorded_calls[0]["messages"]
+    assert [m.role for m in sent] == ["system", "user", "user"]
+    assert sent[1].content == "think it through"
+    assert sent[2].content == "continue"
+

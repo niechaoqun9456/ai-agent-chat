@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -128,16 +129,20 @@ def create_app(
         return {"deleted": True, "session_id": session_id}
 
     @api.post("/api/chat/stream")
-    async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
+    async def chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
         async def event_generator() -> AsyncIterator[str]:
             event: AgentEvent
-            async for event in agent_loop.run_turn(
-                user_message=body.message,
-                session_id=body.session_id,
-                thinking_enabled=body.thinking,
-                reasoning_effort=body.reasoning_effort,
-            ):
-                yield format_sse(event.event_type, event.to_payload())
+            try:
+                async for event in agent_loop.run_turn(
+                    user_message=body.message,
+                    session_id=body.session_id,
+                    thinking_enabled=body.thinking,
+                    reasoning_effort=body.reasoning_effort,
+                    is_cancelled=request.is_disconnected,
+                ):
+                    yield format_sse(event.event_type, event.to_payload())
+            except asyncio.CancelledError:
+                return
 
         return StreamingResponse(
             event_generator(),

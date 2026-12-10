@@ -91,6 +91,7 @@ class MessageRecord:
     created_at: str
     reasoning_content: str | None = None
     is_error: bool = False
+    is_cancelled: bool = False
 
     def to_llm_message(self) -> LLMMessage:
         """Convert this stored row into a provider-neutral `LLMMessage`."""
@@ -140,6 +141,7 @@ class SQLiteSessionStore:
                     tool_call_id TEXT,
                     name TEXT,
                     is_error INTEGER NOT NULL DEFAULT 0,
+                    is_cancelled INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
@@ -157,6 +159,10 @@ class SQLiteSessionStore:
             if "is_error" not in columns:
                 conn.execute(
                     "ALTER TABLE messages ADD COLUMN is_error INTEGER NOT NULL DEFAULT 0"
+                )
+            if "is_cancelled" not in columns:
+                conn.execute(
+                    "ALTER TABLE messages ADD COLUMN is_cancelled INTEGER NOT NULL DEFAULT 0"
                 )
 
     def create_session(
@@ -254,6 +260,7 @@ class SQLiteSessionStore:
         name: str | None = None,
         reasoning_content: str | None = None,
         is_error: bool = False,
+        is_cancelled: bool = False,
     ) -> MessageRecord:
         now = _utc_now_iso()
         normalized_calls = tuple(tool_calls) if tool_calls else ()
@@ -263,9 +270,9 @@ class SQLiteSessionStore:
                 """
                 INSERT INTO messages (
                     session_id, role, content, reasoning_content,
-                    tool_calls_json, tool_call_id, name, is_error, created_at
+                    tool_calls_json, tool_call_id, name, is_error, is_cancelled, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -276,6 +283,7 @@ class SQLiteSessionStore:
                     tool_call_id,
                     name,
                     int(is_error),
+                    int(is_cancelled),
                     now,
                 ),
             )
@@ -295,6 +303,7 @@ class SQLiteSessionStore:
             created_at=now,
             reasoning_content=reasoning_content,
             is_error=is_error,
+            is_cancelled=is_cancelled,
         )
 
     def get_messages(self, session_id: str) -> list[MessageRecord]:
@@ -303,7 +312,7 @@ class SQLiteSessionStore:
                 """
                 SELECT
                     id, session_id, role, content, reasoning_content,
-                    tool_calls_json, tool_call_id, name, is_error, created_at
+                    tool_calls_json, tool_call_id, name, is_error, is_cancelled, created_at
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY id ASC
@@ -322,6 +331,7 @@ class SQLiteSessionStore:
                 created_at=row["created_at"],
                 reasoning_content=row["reasoning_content"],
                 is_error=bool(row["is_error"]),
+                is_cancelled=bool(row["is_cancelled"]),
             )
             for row in rows
         ]

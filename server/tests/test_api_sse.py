@@ -96,6 +96,7 @@ def test_chat_stream_sse_event_sequence_and_timeline_history(tmp_path: Path) -> 
         {"type": "text", "id": messages[0]["blocks"][0]["id"], "content": "What is 6 times 7?"}
     ]
     blocks = messages[1]["blocks"]
+    assert messages[1]["cancelled"] is False
     assert [b["type"] for b in blocks] == ["thinking", "tool_call", "thinking", "text"]
     assert blocks[0]["content"] == "Need to calculate 6 * 7."
     assert blocks[1]["name"] == "calculate"
@@ -137,6 +138,28 @@ def test_history_preserves_explicit_tool_is_error_flag(tmp_path: Path) -> None:
     assert assistant_blocks[0]["type"] == "tool_call"
     assert assistant_blocks[0]["is_error"] is True
     assert assistant_blocks[0]["result"] == "timeout after 5s"
+
+
+def test_history_marks_a_cancelled_partial_turn(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "cancelled.db")
+    session = store.create_session(title="Cancelled")
+    store.append_message(session.id, role="user", content="Plan a trip")
+    store.append_message(
+        session.id,
+        role="assistant",
+        content="",
+        reasoning_content="Started planning, then stopped.",
+        is_cancelled=True,
+    )
+
+    app = create_app(llm_client=FakeLLMClient(script=[]), store=store)
+    resp = TestClient(app).get(f"/api/sessions/{session.id}/messages")
+
+    assert resp.status_code == 200
+    messages = resp.json()["messages"]
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["cancelled"] is True
+    assert [b["type"] for b in messages[-1]["blocks"]] == ["thinking"]
 
 
 def test_server_starts_without_api_key_and_returns_clear_sse_error(tmp_path: Path) -> None:

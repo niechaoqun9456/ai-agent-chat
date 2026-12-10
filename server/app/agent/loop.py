@@ -1,16 +1,19 @@
 """Hand-written tool-calling agent loop (no agent framework).
 
-Each user turn runs a bounded `while` loop:
+Each user turn runs a bounded `while` loop under a per-session lock:
 1. Stream one model completion from `LLMClient`, emitting thinking/token deltas
    and merging chunked tool-call fragments by index.
-2. If the model requested tools, persist the assistant message, execute each
-   tool, backfill `role="tool"` results, and iterate.
+2. If the model requested tools, run them concurrently, persist the assistant
+   message and all tool results together (preventing orphaned tool_calls rows on
+   cancellation), and iterate.
 3. Otherwise persist the final assistant reply and emit `DoneEvent`.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from app.agent.events import (
@@ -34,6 +37,33 @@ from app.llm.client import (
 )
 from app.storage.sqlite_store import SQLiteSessionStore
 from app.tools.registry import ToolRegistry
+
+CancellationCheck = Callable[[], Awaitable[bool]]
+
+
+class _SessionLockPool:
+    """Ref-counted per-session asyncio.Lock table that prunes idle locks."""
+
+    def __init__(self) -> None:
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    @asynccontextmanager
+    async def acquire(self, session_id: str) -> AsyncIterator[None]:
+        lock, waiters = self._locks.get(session_id, (asyncio.Lock(), 0))
+        self._locks[session_id] = (lock, waiters + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            current_lock, current_waiters = self._locks[session_id]
+            if current_waiters <= 1:
+                del self._locks[session_id]
+            else:
+                self._locks[session_id] = (current_lock, current_waiters - 1)
+
+    @property
+    def active_lock_count(self) -> int:
+        return len(self._locks)
 
 
 @dataclass
@@ -98,7 +128,7 @@ class _StepAccumulator:
 
 
 class AgentLoop:
-    """Runs a single user turn across model streaming, tool execution, and storage."""
+    """Runs a single user turn across model streaming, parallel tools, and storage."""
 
     def __init__(
         self,
@@ -113,6 +143,7 @@ class AgentLoop:
         self._store = store
         self._system_prompt = system_prompt
         self._max_iterations = max_iterations
+        self._session_locks = _SessionLockPool()
 
     async def run_turn(
         self,
@@ -121,11 +152,46 @@ class AgentLoop:
         *,
         thinking_enabled: bool | None = None,
         reasoning_effort: str | None = None,
+        is_cancelled: CancellationCheck | None = None,
     ) -> AsyncIterator[AgentEvent]:
         clean_input = user_message.strip()
         if not clean_input:
             yield ErrorEvent(code="empty_message", message="Message cannot be empty.")
             return
+
+        if session_id:
+            async with self._session_locks.acquire(session_id):
+                async for event in self._run_locked_turn(
+                    clean_input=clean_input,
+                    session_id=session_id,
+                    thinking_enabled=thinking_enabled,
+                    reasoning_effort=reasoning_effort,
+                    is_cancelled=is_cancelled,
+                ):
+                    yield event
+        else:
+            session = self._store.ensure_session(None)
+            async with self._session_locks.acquire(session.id):
+                async for event in self._run_locked_turn(
+                    clean_input=clean_input,
+                    session_id=session.id,
+                    thinking_enabled=thinking_enabled,
+                    reasoning_effort=reasoning_effort,
+                    is_cancelled=is_cancelled,
+                ):
+                    yield event
+
+    async def _run_locked_turn(
+        self,
+        *,
+        clean_input: str,
+        session_id: str,
+        thinking_enabled: bool | None,
+        reasoning_effort: str | None,
+        is_cancelled: CancellationCheck | None,
+    ) -> AsyncIterator[AgentEvent]:
+        async def cancelled() -> bool:
+            return is_cancelled is not None and await is_cancelled()
 
         session = self._store.ensure_session(session_id)
         yield SessionEvent(session_id=session.id)
@@ -135,21 +201,39 @@ class AgentLoop:
         openai_tools = self._tools.openai_tools()
 
         for iteration in range(1, self._max_iterations + 1):
+            if await cancelled():
+                return
+
             step = _StepAccumulator()
+            stream = self._llm.stream_chat(
+                messages=messages,
+                tools=openai_tools,
+                thinking_enabled=thinking_enabled,
+                reasoning_effort=reasoning_effort,
+            )
             try:
-                async for chunk in self._llm.stream_chat(
-                    messages=messages,
-                    tools=openai_tools,
-                    thinking_enabled=thinking_enabled,
-                    reasoning_effort=reasoning_effort,
-                ):
+                async for chunk in stream:
+                    if await cancelled():
+                        self._persist_partial_if_safe(session.id, step)
+                        return
                     for event in step.absorb(chunk):
                         yield event
+            except asyncio.CancelledError:
+                self._persist_partial_if_safe(session.id, step)
+                raise
             except (MissingAPIKeyError, LLMError) as exc:
                 yield ErrorEvent(code=exc.code, message=str(exc))
                 return
             except Exception as exc:  # noqa: BLE001 — surface unexpected failures cleanly over SSE
                 yield ErrorEvent(code="unexpected_llm_error", message=f"LLM call failed: {exc}")
+                return
+            finally:
+                aclose = getattr(stream, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+
+            if await cancelled():
+                self._persist_partial_if_safe(session.id, step)
                 return
 
             tool_calls = step.tool_calls
@@ -164,6 +248,18 @@ class AgentLoop:
                 return
 
             if tool_calls:
+                for tc in tool_calls:
+                    yield ToolCallEvent(id=tc.id, name=tc.name, arguments=tc.arguments)
+
+                results = await asyncio.gather(
+                    *(self._tools.execute(tc.name, tc.arguments) for tc in tool_calls)
+                )
+
+                # Commit assistant(tool_calls) and all matching tool rows together so
+                # cancellation during tool execution never leaves an orphaned tool_call row.
+                if await cancelled():
+                    return
+
                 self._record_assistant_message(
                     session.id,
                     content=step.content,
@@ -171,8 +267,29 @@ class AgentLoop:
                     tool_calls=tool_calls,
                     messages=messages,
                 )
-                async for event in self._execute_tool_calls(session.id, tool_calls, messages):
-                    yield event
+                for tc, exec_result in zip(tool_calls, results, strict=True):
+                    self._store.append_message(
+                        session.id,
+                        role="tool",
+                        content=exec_result.output,
+                        tool_call_id=tc.id,
+                        name=tc.name,
+                        is_error=exec_result.is_error,
+                    )
+                    messages.append(
+                        LLMMessage(
+                            role="tool",
+                            content=exec_result.output,
+                            tool_call_id=tc.id,
+                            name=tc.name,
+                        )
+                    )
+                    yield ToolResultEvent(
+                        id=tc.id,
+                        name=tc.name,
+                        result=exec_result.output,
+                        is_error=exec_result.is_error,
+                    )
                 continue
 
             self._record_assistant_message(
@@ -197,13 +314,39 @@ class AgentLoop:
             ),
         )
 
+    def _persist_partial_if_safe(self, session_id: str, step: _StepAccumulator) -> None:
+        """Persist streamed output on cancellation unless an incomplete tool call is pending.
+
+        Reasoning-only partials are kept too, so a turn cancelled during the
+        thinking phase still shows its thought after a page reload.
+        """
+        if step.pending_tools:
+            return
+        if not step.content.strip() and not step.reasoning.strip():
+            return
+        self._store.append_message(
+            session_id,
+            role="assistant",
+            content=step.content,
+            reasoning_content=step.reasoning or None,
+            is_cancelled=True,
+        )
+
     def _load_context(self, session_id: str) -> list[LLMMessage]:
         # Prepend the system prompt dynamically so prompt edits apply to existing sessions.
         history = self._store.get_messages(session_id)
-        return [
-            LLMMessage(role="system", content=self._system_prompt),
-            *(record.to_llm_message() for record in history),
+        # Cancelled reasoning-only partials are for display only: an answer-less
+        # thought adds no model-usable context and must not reach the provider.
+        context = [
+            record.to_llm_message()
+            for record in history
+            if not (
+                record.role == "assistant"
+                and not (record.content or "").strip()
+                and not record.tool_calls
+            )
         ]
+        return [LLMMessage(role="system", content=self._system_prompt), *context]
 
     def _record_user_message(
         self,
@@ -239,35 +382,3 @@ class AgentLoop:
                 tool_calls=tool_calls,
             )
         )
-
-    async def _execute_tool_calls(
-        self,
-        session_id: str,
-        tool_calls: tuple[ToolCall, ...],
-        messages: list[LLMMessage],
-    ) -> AsyncIterator[AgentEvent]:
-        for tc in tool_calls:
-            yield ToolCallEvent(id=tc.id, name=tc.name, arguments=tc.arguments)
-            exec_result = await self._tools.execute(tc.name, tc.arguments)
-            yield ToolResultEvent(
-                id=tc.id,
-                name=tc.name,
-                result=exec_result.output,
-                is_error=exec_result.is_error,
-            )
-            self._store.append_message(
-                session_id,
-                role="tool",
-                content=exec_result.output,
-                tool_call_id=tc.id,
-                name=tc.name,
-                is_error=exec_result.is_error,
-            )
-            messages.append(
-                LLMMessage(
-                    role="tool",
-                    content=exec_result.output,
-                    tool_call_id=tc.id,
-                    name=tc.name,
-                )
-            )
