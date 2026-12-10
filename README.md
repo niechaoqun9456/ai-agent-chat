@@ -15,17 +15,18 @@
 │   │   ├── config.py             # 环境变量配置（DEEPSEEK_API_KEY 等）
 │   │   ├── main.py               # FastAPI 路由与 SSE 编码（create_app 工厂）
 │   │   ├── llm/
-│   │   │   ├── client.py         # LLMClient Protocol（依赖注入边界）
-│   │   │   └── deepseek.py       # 官方 openai SDK 对接 DeepSeek 实现
+│   │   │   ├── client.py         # LLMClient Protocol + 厂商无关 LLMMessage / ToolCall
+│   │   │   └── deepseek.py       # 官方 openai SDK 对接 DeepSeek（含协议适配）
 │   │   ├── tools/
-│   │   │   ├── schemas.py        # 工具 JSON Schema（给 LLM 看）
-│   │   │   ├── handlers.py       # 工具执行逻辑（get_weather、calculate）
-│   │   │   └── registry.py       # ToolRegistry（绑定与异常捕获回填）
+│   │   │   ├── registry.py       # Tool / ToolArgs（Pydantic 自动生成 Schema）与 ToolRegistry
+│   │   │   ├── weather.py        # get_weather 工具（Schema + 执行内聚单文件）
+│   │   │   └── calculator.py     # calculate 工具（AST 安全求值）
 │   │   ├── agent/
 │   │   │   ├── events.py         # AgentEvent 事件模型
+│   │   │   ├── timeline.py       # 历史记录投影为前端时间线 blocks
 │   │   │   └── loop.py           # 手写 while 循环（流式拼接 tool_calls + 回填）
 │   │   └── storage/
-│   │       └── sqlite_store.py   # SQLite 多会话 & 完整 tool 历史持久化
+│   │       └── sqlite_store.py   # SQLite 多会话 & 完整 tool 历史（含 is_error）持久化
 │   └── tests/
 │       ├── fakes.py              # FakeLLMClient（按剧本返回流式分片）
 │       ├── test_agent_loop.py    # while 循环全分支单测
@@ -37,12 +38,12 @@
     ├── lib/
     │   ├── main.dart
     │   ├── config/app_config.dart      # --dart-define=API_BASE_URL + 运行时切换
-    │   ├── models/                     # ChatMessage / MessageBlock / ReasoningEffort / ChatSseEvent
+    │   ├── models/                     # ChatMessage(单源 blocks) / ReasoningEffort / ChatSseEvent
     │   ├── data/
     │   │   ├── sse_parser.dart         # 字节流 -> UTF-8 -> LineSplitter -> SSE 事件流
-    │   │   └── chat_repository.dart    # http.Client.send(StreamedRequest) + 时间线历史合并
-    │   ├── bloc/                       # ChatBloc / ChatEvent / ChatState
-    │   └── ui/                         # ChatPage / MessageBubble / AssistantTimeline / ChatInputBar
+    │   │   └── chat_repository.dart    # http.Client.send(StreamedRequest) + 直接解码服务端时间线
+    │   ├── bloc/                       # ChatBloc / ChatStreamReducer / ChatEvent / ChatState
+    │   └── ui/                         # ChatPage / MessageBubble / AssistantTimeline(+timeline/) / ChatInputBar
     └── test/
         ├── sse_parser_test.dart        # 分片断行与多字节 UTF-8 解析测试
         ├── chat_bloc_test.dart         # bloc_test + mocktail 状态迁移测试
@@ -52,7 +53,7 @@
 ## 核心设计要点（学习线索）
 
 1. **手写 Agent Loop（`server/app/agent/loop.py`）**：默认对接 DeepSeek `deepseek-flash` 思考模式，流式读取模型输出时实时下发 `thinking`（`reasoning_content`）和 `token` 事件，同时按 `index` 拼装分片到达的 `tool_calls`。如果 `finish_reason == "tool_calls"`，先把带 `reasoning_content` 与 `tool_calls` 的 `assistant` 消息落库并写入上下文，再依次执行工具并以 `role="tool"` 回填结果进入下一轮 `while`，直到 `finish_reason == "stop"` 或触发 `max_iterations` 保护上限。跨轮历史同样会按 DeepSeek 协议全量回传每条 `assistant` 的 `reasoning_content`（兼容旧版 `chat.db` 自动 `ALTER TABLE` 补列）。
-2. **工具 Schema 与执行分离（`server/app/tools/`）**：新增工具只需在 `schemas.py` 加 JSON Schema、在 `handlers.py` 写执行函数，并在 `registry.py` 注册。工具内部异常与非法 JSON 参数会被转成错误字符串回填给模型，而不是炸掉整个循环。
+2. **自包含 Pydantic 工具（`server/app/tools/`）**：每个工具在一个文件里同时声明参数 `ToolArgs` 模型与执行函数（如 `weather.py`、`calculator.py`），由 Pydantic 自动生成 OpenAI JSON Schema 并严格校验入参，新增工具只需新建单文件并在 `registry.py` 注册。工具内部异常与非法 JSON 参数会被转成错误字符串回填给模型，而不是炸掉整个循环。
 3. **SSE 协议约定（`POST /api/chat/stream`）**：
    - 请求体：`{"message": "...", "session_id": "...", "thinking": true, "reasoning_effort": "high"}`（`session_id`、`thinking` 和 `reasoning_effort` 均可选；`reasoning_effort` 支持 `"low"` / `"high"` / `"max"`，未传时回退环境变量 `DEEPSEEK_THINKING` / `DEEPSEEK_REASONING_EFFORT`）
    - `session`：`{"session_id": "..."}`

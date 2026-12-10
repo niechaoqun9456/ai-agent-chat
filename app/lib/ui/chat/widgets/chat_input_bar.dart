@@ -242,7 +242,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
               showWhenUnlinked: false,
               targetAnchor: Alignment.topLeft,
               followerAnchor: Alignment.bottomLeft,
-              // 始终向上抬起 10px，确保底部 Think 胶囊完整可见不被遮挡
+              // Lift the popup by 10px so the Think pill stays completely visible below it.
               offset: const Offset(0, -10),
               child: Material(
                 color: Colors.transparent,

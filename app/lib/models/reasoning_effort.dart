@@ -1,4 +1,4 @@
-/// DeepSeek Flash 真实支持的 4 个推理档位（官方将 medium 映射到 high，因此不单独暴露 medium）。
+/// Reasoning depth presets exposed in the composer (maps to thinking + reasoning_effort).
 enum ReasoningEffort {
   off(
     label: 'Off',

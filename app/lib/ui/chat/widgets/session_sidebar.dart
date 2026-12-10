@@ -2,7 +2,7 @@ import 'package:ai_chat_app/bloc/chat_bloc.dart';
 import 'package:ai_chat_app/ui/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 会话侧边栏：宽屏作为常驻左栏，窄屏复用在 Drawer 中。
+/// Session sidebar rendered inline on desktop and inside a Drawer on narrow screens.
 class SessionSidebar extends StatelessWidget {
   const SessionSidebar({
     required this.state,

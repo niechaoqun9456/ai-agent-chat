@@ -3,13 +3,11 @@ import 'dart:convert';
 
 import 'package:ai_chat_app/models/chat_sse_event.dart';
 
-/// 将 HTTP 字节流解析为结构化的 [ChatSseEvent] 流。
+/// Parses an HTTP byte stream into structured [ChatSseEvent] frames.
 ///
-/// 为什么不能直接把每次收到的 chunk 当成一条完整 SSE 事件？
-/// 因为 TCP/HTTP 分包边界是任意的：
-/// 1. 一个多字节中文字符可能被拆在相邻两个 chunk 里（必须用 utf8.decoder 流式解码）；
-/// 2. 一条 `data: {...}` 行可能跨多个 chunk，或者一个 chunk 里挤了好几条事件。
-/// 所以必须先走 `utf8.decoder` -> `LineSplitter`，再按「空行表示一条事件结束」逐条发射。
+/// TCP chunks can split multi-byte UTF-8 characters or SSE lines arbitrarily,
+/// so bytes must flow through `utf8.decoder` and `LineSplitter` before
+/// dispatching complete events on blank-line boundaries.
 Stream<ChatSseEvent> parseSseByteStream(Stream<List<int>> byteStream) async* {
   final lines = byteStream
       .transform(utf8.decoder)
@@ -41,7 +39,7 @@ Stream<ChatSseEvent> parseSseByteStream(Stream<List<int>> byteStream) async* {
       }
       continue;
     }
-    // SSE 规范里以冒号开头的行是注释/心跳（如 `: keep-alive`），直接忽略
+    // SSE comment/heartbeat lines start with ':' and are ignored.
     if (line.startsWith(':')) {
       continue;
     }
@@ -52,7 +50,7 @@ Stream<ChatSseEvent> parseSseByteStream(Stream<List<int>> byteStream) async* {
     }
   }
 
-  // 流正常关闭时，如果末尾没有补最后一个空行，也兜底把缓冲里的事件发出去
+  // Flush any trailing buffered event if the stream closed without a final blank line.
   final trailing = flushEvent();
   if (trailing != null) {
     yield trailing;

@@ -1,9 +1,9 @@
 import 'package:equatable/equatable.dart';
 
-/// 服务端 SSE 协议映射出的强类型事件。
+/// Strongly typed events decoded from the server SSE stream.
 ///
-/// 使用 Dart 3 sealed class 的好处：在 ChatBloc 里用 switch 分发时，
-/// 编译器会强制检查是否覆盖了所有事件分支，新增后端事件时不会漏改客户端。
+/// Using a Dart 3 sealed class forces exhaustive `switch` handling whenever
+/// a new server event type is added.
 sealed class ChatSseEvent extends Equatable {
   const ChatSseEvent();
 }

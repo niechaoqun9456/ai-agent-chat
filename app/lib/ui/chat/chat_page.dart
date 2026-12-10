@@ -51,9 +51,9 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  /// 每次新消息落入或流式 token 追加后，在帧渲染完毕时自动滚到底部。
-  /// ListView.builder 对视口外条目会先估算高度，滚到底部并渲染出真实条目后，
-  /// maxScrollExtent 可能微调，因此必要时再补齐一次滚到真实底部。
+  /// Scrolls to the bottom after new messages or streamed tokens render.
+  /// ListView.builder estimates off-screen item heights, so a second post-frame
+  /// check settles the scroll offset once maxScrollExtent stabilizes.
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
@@ -116,7 +116,7 @@ class _ChatPageState extends State<ChatPage> {
         if (previous.messages.length != current.messages.length) return true;
         if (current.messages.isEmpty) return false;
         if (previous.messages.last != current.messages.last) {
-          // 流式更新中：仅当用户停留在底部附近时自动跟随，避免打断向上翻阅历史
+          // Only follow streamed updates when the user is already near the bottom.
           return !_showScrollToBottom;
         }
         return false;

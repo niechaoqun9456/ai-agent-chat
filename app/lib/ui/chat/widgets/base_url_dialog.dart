@@ -1,7 +1,7 @@
 import 'package:ai_chat_app/ui/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 弹出后端地址编辑框。保存时返回新地址，取消时返回 null。
+/// Opens a dialog to edit the backend API URL; returns the updated URL or null if cancelled.
 Future<String?> showBaseUrlDialog(BuildContext context, String currentUrl) {
   return showDialog<String>(
     context: context,

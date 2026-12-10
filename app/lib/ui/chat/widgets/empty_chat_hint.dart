@@ -64,7 +64,7 @@ class EmptyChatHint extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // 品牌徽章
+              // Brand badge
               Container(
                 width: 64,
                 height: 64,
@@ -111,7 +111,7 @@ class EmptyChatHint extends StatelessWidget {
                     ?.copyWith(color: palette.inkSecondary, height: 1.45),
               ),
               const SizedBox(height: 14),
-              // 后端地址状态胶囊
+              // Backend endpoint status pill
               Material(
                 color: palette.surface,
                 borderRadius: BorderRadius.circular(999),
@@ -275,7 +275,7 @@ class _PromptSuggestionCardState extends State<_PromptSuggestionCard> {
               onTap: widget.onTap,
               onFocusChange: (focused) => setState(() => _focused = focused),
               borderRadius: BorderRadius.circular(16),
-              // 方案 1：悬停/聚焦保持纯白表面与靛蓝描边，不叠默认灰蒙层
+              // Keep a crisp surface fill with an accent border on hover/focus without a gray wash.
               hoverColor: Colors.transparent,
               focusColor: Colors.transparent,
               highlightColor: palette.interactionPressed,
