@@ -1,10 +1,7 @@
 part of 'chat_bloc.dart';
 
-/// 聊天状态机：
-/// initial -> loading（已发出请求等待首包）
-///         -> streaming（持续收到 tool_call / tool_result / token）
-///         -> done（收到 done 事件，单轮结束）
-///         -> error（网络异常或服务端 SSE error 事件）
+/// Chat lifecycle states:
+/// `initial -> loading -> streaming -> done | error`.
 enum ChatStatus { initial, loading, streaming, done, error }
 
 class ChatState extends Equatable {

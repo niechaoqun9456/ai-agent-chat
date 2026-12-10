@@ -4,7 +4,7 @@ enum MessageRole { user, assistant }
 
 enum ToolCallStatus { running, completed, failed }
 
-/// 单次工具调用的 UI 展示模型：用于把 Agent 中间态清晰地呈现在气泡里。
+/// UI model for a single tool invocation shown inside an assistant timeline.
 class ToolCallTrace extends Equatable {
   const ToolCallTrace({
     required this.id,
@@ -37,9 +37,37 @@ class ToolCallTrace extends Equatable {
   List<Object?> get props => [id, name, arguments, status, result];
 }
 
-/// 助手消息内的有序内容块：忠实还原 DeepSeek 交错思考 -> 工具调用 -> 再思考 -> 回复的时间线。
+/// Ordered content block inside a [ChatMessage], preserving interleaved
+/// thinking, tool calls, and text in exact arrival order.
 sealed class MessageBlock extends Equatable {
   const MessageBlock();
+
+  static MessageBlock? fromJson(Map<String, dynamic> json) {
+    final type = json['type'] as String? ?? '';
+    return switch (type) {
+      'thinking' => ThinkingBlock(
+          id: (json['id'] as String?) ?? '',
+          content: (json['content'] as String?) ?? '',
+          isStreaming: false,
+        ),
+      'tool_call' => ToolCallBlock(
+          trace: ToolCallTrace(
+            id: (json['id'] as String?) ?? '',
+            name: (json['name'] as String?) ?? '',
+            arguments: (json['arguments'] as String?) ?? '{}',
+            status: (json['is_error'] as bool? ?? false)
+                ? ToolCallStatus.failed
+                : ToolCallStatus.completed,
+            result: json['result'] as String?,
+          ),
+        ),
+      'text' => TextBlock(
+          id: (json['id'] as String?) ?? '',
+          content: (json['content'] as String?) ?? '',
+        ),
+      _ => null,
+    };
+  }
 }
 
 final class ThinkingBlock extends MessageBlock {
@@ -105,55 +133,100 @@ final class TextBlock extends MessageBlock {
   List<Object?> get props => [id, content];
 }
 
-/// 聊天列表中的一条展示消息。
+/// A single turn displayed in the chat list.
+///
+/// [blocks] is the single source of truth; [content] and [toolCalls] are
+/// derived views so live streaming and persisted history never drift.
 class ChatMessage extends Equatable {
   const ChatMessage({
     required this.id,
     required this.role,
-    required this.content,
-    this.toolCalls = const [],
     this.blocks = const [],
     this.isStreaming = false,
   });
 
+  factory ChatMessage.user({
+    required String id,
+    required String content,
+  }) {
+    return ChatMessage(
+      id: id,
+      role: MessageRole.user,
+      blocks: content.isEmpty
+          ? const []
+          : [TextBlock(id: '${id}_text', content: content)],
+    );
+  }
+
+  factory ChatMessage.assistant({
+    required String id,
+    String? content,
+    List<MessageBlock>? blocks,
+    bool isStreaming = false,
+  }) {
+    final resolvedBlocks = blocks ??
+        [
+          if (content != null && content.isNotEmpty)
+            TextBlock(id: '${id}_text', content: content),
+        ];
+    return ChatMessage(
+      id: id,
+      role: MessageRole.assistant,
+      blocks: resolvedBlocks,
+      isStreaming: isStreaming,
+    );
+  }
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final rawRole = json['role'] as String? ?? 'assistant';
+    final role = rawRole == 'user' ? MessageRole.user : MessageRole.assistant;
+    final rawBlocks = (json['blocks'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>();
+    final parsedBlocks = <MessageBlock>[];
+    for (final raw in rawBlocks) {
+      final block = MessageBlock.fromJson(raw);
+      if (block != null) {
+        parsedBlocks.add(block);
+      }
+    }
+    return ChatMessage(
+      id: (json['id'] as String?) ?? '',
+      role: role,
+      blocks: parsedBlocks,
+    );
+  }
+
   final String id;
   final MessageRole role;
-  final String content;
-  final List<ToolCallTrace> toolCalls;
   final List<MessageBlock> blocks;
   final bool isStreaming;
 
-  bool get hasOutput =>
-      content.isNotEmpty || toolCalls.isNotEmpty || blocks.isNotEmpty;
+  String get content => blocks
+      .whereType<TextBlock>()
+      .map((b) => b.content)
+      .where((s) => s.isNotEmpty)
+      .join('\n\n');
+
+  List<ToolCallTrace> get toolCalls =>
+      blocks.whereType<ToolCallBlock>().map((b) => b.trace).toList();
+
+  bool get hasOutput => blocks.isNotEmpty;
 
   bool get isActivelyThinking =>
       isStreaming && blocks.any((b) => b is ThinkingBlock && b.isStreaming);
 
-  /// 若消息未显式构造 [blocks]（如单测或旧结构），按 toolCalls -> content 合成有序块。
-  List<MessageBlock> get effectiveBlocks {
-    if (blocks.isNotEmpty) return blocks;
-    return [
-      for (final trace in toolCalls) ToolCallBlock(trace: trace),
-      if (content.isNotEmpty) TextBlock(id: '${id}_text', content: content),
-    ];
-  }
-
   ChatMessage copyWith({
-    String? content,
-    List<ToolCallTrace>? toolCalls,
     List<MessageBlock>? blocks,
     bool? isStreaming,
   }) {
     return ChatMessage(
       id: id,
       role: role,
-      content: content ?? this.content,
-      toolCalls: toolCalls ?? this.toolCalls,
       blocks: blocks ?? this.blocks,
       isStreaming: isStreaming ?? this.isStreaming,
     );
   }
 
   @override
-  List<Object?> get props => [id, role, content, toolCalls, blocks, isStreaming];
+  List<Object?> get props => [id, role, blocks, isStreaming];
 }

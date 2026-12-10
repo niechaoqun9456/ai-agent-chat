@@ -156,9 +156,9 @@ void main() {
           return currentUrl;
         });
         when(() => repository.getSessionMessages('s_old')).thenAnswer(
-          (_) async => const [
-            ChatMessage(id: 'm1', role: MessageRole.user, content: 'old question'),
-            ChatMessage(id: 'm2', role: MessageRole.assistant, content: 'old answer'),
+          (_) async => [
+            ChatMessage.user(id: 'm1', content: 'old question'),
+            ChatMessage.assistant(id: 'm2', content: 'old answer'),
           ],
         );
         return ChatBloc(repository: repository);
@@ -305,8 +305,8 @@ void main() {
     );
   });
 
-  group('HttpChatRepository history merge', () {
-    test('reconstructs interleaved thinking, tool calls, and final text blocks', () async {
+  group('HttpChatRepository timeline decoding', () {
+    test('decodes server timeline blocks including explicit tool is_error flag', () async {
       final mockClient = MockClient((request) async {
         expect(request.url.path, '/api/sessions/s_hist/messages');
         return http.Response.bytes(
@@ -319,35 +319,49 @@ void main() {
                 'updated_at': '2026-12-09',
               },
               'messages': [
-                {'id': 1, 'role': 'user', 'content': 'Shanghai weather?'},
                 {
-                  'id': 2,
-                  'role': 'assistant',
-                  'content': '',
-                  'reasoning_content': 'Call get_weather for Shanghai.',
-                  'tool_calls': [
-                    {
-                      'id': 'tc_1',
-                      'type': 'function',
-                      'function': {
-                        'name': 'get_weather',
-                        'arguments': '{"city":"Shanghai"}',
-                      },
-                    },
+                  'id': 'msg_1',
+                  'role': 'user',
+                  'blocks': [
+                    {'type': 'text', 'id': 'text_1', 'content': 'Shanghai weather?'},
                   ],
                 },
                 {
-                  'id': 3,
-                  'role': 'tool',
-                  'tool_call_id': 'tc_1',
-                  'name': 'get_weather',
-                  'content': '{"city":"Shanghai","temperature":22,"condition":"Sunny"}',
-                },
-                {
-                  'id': 4,
+                  'id': 'msg_4',
                   'role': 'assistant',
-                  'reasoning_content': 'Got 22°C Sunny, summarize clearly.',
-                  'content': 'Shanghai is 22°C and sunny.',
+                  'blocks': [
+                    {
+                      'type': 'thinking',
+                      'id': 'think_2',
+                      'content': 'Call get_weather for Shanghai.',
+                    },
+                    {
+                      'type': 'tool_call',
+                      'id': 'tc_1',
+                      'name': 'get_weather',
+                      'arguments': '{"city":"Shanghai"}',
+                      'result': '{"city":"Shanghai","temperature":22,"condition":"Sunny"}',
+                      'is_error': false,
+                    },
+                    {
+                      'type': 'tool_call',
+                      'id': 'tc_2',
+                      'name': 'backup_lookup',
+                      'arguments': '{}',
+                      'result': 'timed out after 5s',
+                      'is_error': true,
+                    },
+                    {
+                      'type': 'thinking',
+                      'id': 'think_4',
+                      'content': 'Got 22°C Sunny, summarize clearly.',
+                    },
+                    {
+                      'type': 'text',
+                      'id': 'text_4',
+                      'content': 'Shanghai is 22°C and sunny.',
+                    },
+                  ],
                 },
               ],
             }),
@@ -364,9 +378,10 @@ void main() {
       final messages = await repo.getSessionMessages('s_hist');
 
       expect(messages.length, 2);
+      expect(messages[0].content, 'Shanghai weather?');
       final assistant = messages[1];
       expect(assistant.content, 'Shanghai is 22°C and sunny.');
-      expect(assistant.blocks.length, 4);
+      expect(assistant.blocks.length, 5);
       expect(
         assistant.blocks[0],
         isA<ThinkingBlock>().having(
@@ -384,6 +399,13 @@ void main() {
       );
       expect(
         assistant.blocks[2],
+        isA<ToolCallBlock>()
+            .having((b) => b.trace.name, 'name', 'backup_lookup')
+            .having((b) => b.trace.status, 'status', ToolCallStatus.failed)
+            .having((b) => b.trace.result, 'result', 'timed out after 5s'),
+      );
+      expect(
+        assistant.blocks[3],
         isA<ThinkingBlock>().having(
           (b) => b.content,
           'content',
@@ -391,7 +413,7 @@ void main() {
         ),
       );
       expect(
-        assistant.blocks[3],
+        assistant.blocks[4],
         isA<TextBlock>().having(
           (b) => b.content,
           'content',

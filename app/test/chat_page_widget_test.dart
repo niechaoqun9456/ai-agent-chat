@@ -95,11 +95,15 @@ void main() {
     when(() => repository.getSessionMessages('long_session')).thenAnswer(
       (_) async => List<ChatMessage>.generate(
         18,
-        (i) => ChatMessage(
-          id: 'seed_$i',
-          role: i.isEven ? MessageRole.user : MessageRole.assistant,
-          content: 'History message #$i — fills the viewport for scroll test',
-        ),
+        (i) => i.isEven
+            ? ChatMessage.user(
+                id: 'seed_$i',
+                content: 'History message #$i — fills the viewport for scroll test',
+              )
+            : ChatMessage.assistant(
+                id: 'seed_$i',
+                content: 'History message #$i — fills the viewport for scroll test',
+              ),
       ),
     );
     when(

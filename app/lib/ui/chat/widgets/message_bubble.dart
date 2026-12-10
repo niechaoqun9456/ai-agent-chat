@@ -252,7 +252,7 @@ class _MessageBubbleState extends State<MessageBubble> {
     AppPalette palette,
     ChatMessage message,
   ) {
-    final blocks = message.effectiveBlocks;
+    final blocks = message.blocks;
     final lastTimelineIndex = blocks.lastIndexWhere(
       (b) => b is ThinkingBlock || b is ToolCallBlock,
     );
@@ -310,7 +310,7 @@ class _MessageBubbleState extends State<MessageBubble> {
   }
 }
 
-/// 三点脉冲加载动画，仅在流式等待首包时挂载，空闲态自动释放。
+/// Three-dot pulsing indicator mounted only while awaiting the first streamed chunk.
 class _ThinkingDots extends StatefulWidget {
   const _ThinkingDots({required this.color});
 

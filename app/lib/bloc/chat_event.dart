@@ -7,12 +7,12 @@ sealed class ChatEvent extends Equatable {
   List<Object?> get props => [];
 }
 
-/// 启动时或打开侧边栏时加载服务端会话列表。
+/// Loads the list of saved sessions on startup or sidebar refresh.
 final class ChatSessionsLoaded extends ChatEvent {
   const ChatSessionsLoaded();
 }
 
-/// 切换到历史会话并加载其消息记录。
+/// Switches to an existing session and loads its persisted history.
 final class ChatSessionSelected extends ChatEvent {
   const ChatSessionSelected(this.sessionId);
 
@@ -22,12 +22,12 @@ final class ChatSessionSelected extends ChatEvent {
   List<Object?> get props => [sessionId];
 }
 
-/// 开始一段全新对话（下一条消息发送时由服务端自动创建 session）。
+/// Starts a fresh chat (the server creates the session on the first message).
 final class ChatNewSessionStarted extends ChatEvent {
   const ChatNewSessionStarted();
 }
 
-/// 删除指定历史会话。
+/// Deletes a persisted session by ID.
 final class ChatSessionDeleted extends ChatEvent {
   const ChatSessionDeleted(this.sessionId);
 
@@ -37,7 +37,7 @@ final class ChatSessionDeleted extends ChatEvent {
   List<Object?> get props => [sessionId];
 }
 
-/// 用户发送一条新消息，触发 SSE 流式请求。
+/// Sends a user prompt and starts streaming the assistant's response.
 final class ChatMessageSent extends ChatEvent {
   const ChatMessageSent(this.content);
 
@@ -47,7 +47,7 @@ final class ChatMessageSent extends ChatEvent {
   List<Object?> get props => [content];
 }
 
-/// 运行时切换后端 API 地址（如从本机切到云端 Box）。
+/// Updates the backend API base URL at runtime.
 final class ChatBaseUrlUpdated extends ChatEvent {
   const ChatBaseUrlUpdated(this.baseUrl);
 
@@ -57,12 +57,12 @@ final class ChatBaseUrlUpdated extends ChatEvent {
   List<Object?> get props => [baseUrl];
 }
 
-/// 手动关闭错误提示条。
+/// Dismisses the error banner.
 final class ChatErrorDismissed extends ChatEvent {
   const ChatErrorDismissed();
 }
 
-/// 切换下一轮发送使用的推理档位（Off / Low / High / Max）。
+/// Selects the reasoning depth preset for subsequent turns.
 final class ChatReasoningEffortChanged extends ChatEvent {
   const ChatReasoningEffortChanged(this.effort);
 
