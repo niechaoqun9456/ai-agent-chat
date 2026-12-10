@@ -64,7 +64,12 @@
    - `done`：`{"session_id": "...", "finish_reason": "stop", "iterations": 2}`
    - `error`：`{"code": "...", "message": "..."}`
 4. **客户端时间线与推理档位控制（`app/lib/`）**：助手消息使用有序 `MessageBlock`（`ThinkingBlock` / `ToolCallBlock` / `TextBlock`），通过 `AssistantTimeline` 竖向节点轴忠实还原交错思考与工具调用顺序，并支持刷新会话后从 SQLite 历史重建；输入框底栏提供 `Off / Low / High / Max` 推理档位切换胶囊。
-5. **测试分层策略**：
+5. **并发、取消与重建范围**：
+   - **按会话串行**：`AgentLoop` 用引用计数的 `asyncio.Lock` 表把同一 `session_id` 的多轮请求串行化，避免两条流交叉写入破坏 `assistant(tool_calls) -> tool` 链路；不同会话仍然完全并行。
+   - **工具并行与保护**：同一轮的多个工具用 `asyncio.gather` 并行执行，同步 handler 走 `asyncio.to_thread`，并带超时、输出截断；助手 `tool_calls` 与全部 `tool` 结果在工具完成后一次性落库，取消时不会留下孤儿工具调用行。
+   - **端到端取消**：服务端通过 `request.is_disconnected()` 感知断连并中止上游模型流；客户端 Stop 按钮经 `http.AbortableRequest` 中断 HTTP 请求，保留已生成的部分回复且不显示错误横幅。若取消时只产生了思考内容，也会落库供刷新后展示，但不会进入下一轮模型上下文。被取消的回复会带 `cancelled` 标记，界面显示 `Stopped` 徽标，刷新后仍可与完整回复区分。
+   - **重建范围收敛**：Flutter 端用细粒度 `BlocSelector` 只重建消息列表，侧边栏、头部和输入栏在流式 token 到达时不再重建。
+6. **测试分层策略**：
    - 服务端通过 `LLMClient` Protocol 注入 `FakeLLMClient`，确定性测试所有循环分支与 `reasoning_content` 回传，不依赖真实网络；同时保留 `test_smoke_live.py` 验证真实 DeepSeek 连通性。
    - 客户端用 `emit.forEach` 消费 `ChatRepository.streamChat`，`bloc_test + mocktail` 验证状态机迁移，`testWidgets` 用 `StreamController` 驱动逐帧渲染、思考折叠、档位切换与滚动。
 
