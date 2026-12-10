@@ -1,4 +1,4 @@
-"""FastAPI TestClient 测试：验证 SSE 事件序列格式、会话接口与无 API Key 时的启动行为。"""
+"""FastAPI TestClient tests for SSE streaming, timeline history API, and session CRUD."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from tests.fakes import FakeLLMClient
 
 
 def _parse_sse(raw_text: str) -> list[tuple[str, dict[str, Any]]]:
-    """按标准 SSE 协议把响应文本拆解为 (event_name, json_data) 列表。"""
+    """Decode raw SSE text into a list of `(event_name, json_data)` tuples."""
     events: list[tuple[str, dict[str, Any]]] = []
     for block in raw_text.strip().split("\n\n"):
         if not block.strip():
@@ -32,7 +32,7 @@ def _parse_sse(raw_text: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-def test_chat_stream_sse_event_sequence(tmp_path: Path) -> None:
+def test_chat_stream_sse_event_sequence_and_timeline_history(tmp_path: Path) -> None:
     fake_llm = FakeLLMClient(
         script=[
             [
@@ -87,14 +87,56 @@ def test_chat_stream_sse_event_sequence(tmp_path: Path) -> None:
     assert events[7][1]["session_id"] == session_id
     assert events[7][1]["finish_reason"] == "stop"
 
-    # 通过历史接口读回刚才落库的会话内容
+    # Reload history as presentation-ready timeline messages.
     history_resp = client.get(f"/api/sessions/{session_id}/messages")
     assert history_resp.status_code == 200
     messages = history_resp.json()["messages"]
-    assert [m["role"] for m in messages] == ["user", "assistant", "tool", "assistant"]
-    assert messages[1]["reasoning_content"] == "Need to calculate 6 * 7."
-    assert messages[-1]["reasoning_content"] == "Got 42, format final answer."
-    assert messages[-1]["content"] == "The answer is 42."
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[0]["blocks"] == [
+        {"type": "text", "id": messages[0]["blocks"][0]["id"], "content": "What is 6 times 7?"}
+    ]
+    blocks = messages[1]["blocks"]
+    assert [b["type"] for b in blocks] == ["thinking", "tool_call", "thinking", "text"]
+    assert blocks[0]["content"] == "Need to calculate 6 * 7."
+    assert blocks[1]["name"] == "calculate"
+    assert blocks[1]["is_error"] is False
+    assert json.loads(blocks[1]["result"]) == {"expression": "6*7", "result": 42}
+    assert blocks[2]["content"] == "Got 42, format final answer."
+    assert blocks[3]["content"] == "The answer is 42."
+
+
+def test_history_preserves_explicit_tool_is_error_flag(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "err_flag.db")
+    session = store.create_session(title="Tool errors")
+    from app.llm.client import ToolCall
+
+    store.append_message(session.id, role="user", content="run failing tool")
+    store.append_message(
+        session.id,
+        role="assistant",
+        content="",
+        tool_calls=(ToolCall(id="tc_fail", name="custom_tool", arguments="{}"),),
+    )
+    # Result intentionally omits the word "error" to verify the persisted boolean flag is used.
+    store.append_message(
+        session.id,
+        role="tool",
+        tool_call_id="tc_fail",
+        name="custom_tool",
+        content="timeout after 5s",
+        is_error=True,
+    )
+    store.append_message(session.id, role="assistant", content="That timed out.")
+
+    app = create_app(llm_client=FakeLLMClient(script=[]), store=store)
+    client = TestClient(app)
+
+    resp = client.get(f"/api/sessions/{session.id}/messages")
+    assert resp.status_code == 200
+    assistant_blocks = resp.json()["messages"][1]["blocks"]
+    assert assistant_blocks[0]["type"] == "tool_call"
+    assert assistant_blocks[0]["is_error"] is True
+    assert assistant_blocks[0]["result"] == "timeout after 5s"
 
 
 def test_server_starts_without_api_key_and_returns_clear_sse_error(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""测试用 FakeLLMClient：按剧本逐轮返回流式分片或抛错，并记录每次收到的消息快照。"""
+"""Programmable FakeLLMClient that replays scripted streaming chunks and records calls."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import copy
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.llm.client import LLMStreamChunk
+from app.llm.client import LLMMessage, LLMStreamChunk
 
 
 class FakeLLMClient:
-    """可编程的假 LLM，用于确定性地覆盖 Agent 循环的所有分支。"""
+    """Deterministic fake LLM for testing every branch of `AgentLoop`."""
 
     def __init__(self, script: list[list[LLMStreamChunk] | Exception]) -> None:
         self._script = list(script)
@@ -18,13 +18,13 @@ class FakeLLMClient:
 
     async def stream_chat(
         self,
-        messages: list[dict[str, Any]],
+        messages: list[LLMMessage],
         tools: list[dict[str, Any]],
         *,
         thinking_enabled: bool | None = None,
         reasoning_effort: str | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
-        # 深拷贝保存每一轮传给模型的上下文，方便测试断言 tool 结果是否准确回填
+        # Deep-copy each call's context so tests can assert exact per-iteration inputs.
         self.recorded_calls.append(
             {
                 "messages": copy.deepcopy(messages),

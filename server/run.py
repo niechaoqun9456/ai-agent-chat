@@ -1,7 +1,7 @@
-"""Box 部署入口：监听 $PORT，并把 SQLite 数据写到部署数据目录。
+"""Box deployment entrypoint: binds to $PORT and persists SQLite under the deployment data dir.
 
-本地开发请继续用 `uvicorn app.main:app --reload`，此文件只服务于
-`.amp/box.yaml` 的 systemd 服务（该环境没有 shell 展开，需要自己读环境变量）。
+For local development use `uvicorn app.main:app --reload`. This wrapper exists
+for `.amp/box.yaml` systemd services where shell variable expansion is unavailable.
 """
 
 from __future__ import annotations

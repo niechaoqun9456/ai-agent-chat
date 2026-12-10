@@ -1,4 +1,4 @@
-"""FastAPI 入口：提供多会话 REST API 与 SSE 流式对话接口。"""
+"""FastAPI entrypoint exposing multi-session REST routes and SSE chat streaming."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.events import AgentEvent
 from app.agent.loop import AgentLoop
+from app.agent.timeline import build_timeline_messages
 from app.config import Settings
 from app.llm.client import LLMClient
 from app.llm.deepseek import DeepSeekLLMClient
@@ -31,7 +32,7 @@ class ChatStreamRequest(BaseModel):
     )
     thinking: bool | None = Field(
         default=None,
-        description="Optional per-request override for DeepSeek thinking mode",
+        description="Optional per-request override for thinking mode",
     )
     reasoning_effort: Literal["low", "high", "max"] | None = Field(
         default=None,
@@ -40,7 +41,7 @@ class ChatStreamRequest(BaseModel):
 
 
 def format_sse(event_type: str, data: dict[str, Any]) -> str:
-    """按标准 SSE 协议编码单条事件：event + data + 双换行分隔。"""
+    """Encode a single SSE frame (`event` + JSON `data` + blank-line terminator)."""
     payload = json.dumps(data, ensure_ascii=False)
     return f"event: {event_type}\ndata: {payload}\n\n"
 
@@ -52,7 +53,7 @@ def create_app(
     tool_registry: ToolRegistry | None = None,
     store: SQLiteSessionStore | None = None,
 ) -> FastAPI:
-    """应用工厂：支持外部注入依赖，测试时可直接传入 FakeLLMClient 和临时 SQLite。"""
+    """Application factory supporting dependency injection for tests."""
     cfg = settings or Settings.from_env()
     session_store = store or SQLiteSessionStore(cfg.db_path)
     registry = tool_registry or build_default_registry()
@@ -73,7 +74,7 @@ def create_app(
 
     api = FastAPI(title="AI Chat Agent Server", version="0.1.0")
 
-    # 允许本地 Flutter Web / 移动端开发阶段跨域访问
+    # Allow cross-origin requests during local Flutter Web / mobile development.
     api.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -113,10 +114,10 @@ def create_app(
         session = session_store.get_session(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-        messages = session_store.get_messages(session_id)
+        records = session_store.get_messages(session_id)
         return {
             "session": session.to_dict(),
-            "messages": [m.to_api_dict() for m in messages],
+            "messages": build_timeline_messages(records),
         }
 
     @api.delete("/api/sessions/{session_id}")
@@ -142,7 +143,7 @@ def create_app(
             event_generator(),
             media_type="text/event-stream",
             headers={
-                # 禁用代理/Nginx 缓冲，避免 SSE 事件被攒成一大块才推给客户端
+                # Disable proxy buffering so SSE frames stream immediately to clients.
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
@@ -152,5 +153,5 @@ def create_app(
     return api
 
 
-# uvicorn app.main:app --reload 直接加载默认实例
+# Default ASGI app instance loaded by `uvicorn app.main:app --reload`.
 app = create_app()

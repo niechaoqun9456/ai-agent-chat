@@ -1,36 +1,56 @@
-"""LLM 客户端抽象层。
+"""Provider-neutral LLM client protocol and message types.
 
-为什么要单独抽象 LLMClient Protocol？
-1. 解耦 Agent 循环与具体模型厂商 SDK（今天接 DeepSeek，明天换 OpenAI / 本地 vLLM 只需换实现）。
-2. 让单测变得简单且确定：测试时注入 FakeLLMClient 按剧本返回 tool_calls 和文本，
-   无需真实网络请求，也不用花钱或依赖环境变量。
+Keeping `LLMClient` independent of any vendor SDK decouples the agent loop and
+storage layer from provider quirks (such as DeepSeek's `reasoning_content`
+rules) and makes unit tests deterministic via `FakeLLMClient`.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 
 class LLMError(Exception):
-    """LLM 调用失败的基类异常。"""
+    """Base error raised when an LLM provider call fails."""
 
     code: str = "llm_error"
 
 
 class MissingAPIKeyError(LLMError):
-    """未配置 API key 却尝试真实调用模型时抛出。"""
+    """Raised when attempting a live model call without an API key."""
 
     code: str = "missing_api_key"
 
 
 @dataclass(frozen=True)
-class ToolCallDelta:
-    """流式响应中单个 tool_call 的增量片段。
+class ToolCall:
+    """Completed tool invocation requested by the assistant."""
 
-    OpenAI / DeepSeek 在 stream=True 时不会一次性返回完整的 tool_call，
-    而是按 index 分片推送：第一片通常带 id 和 name，后续分片逐步拼接 arguments 字符串。
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class LLMMessage:
+    """Provider-neutral conversation message passed to an `LLMClient`."""
+
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str = ""
+    reasoning: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolCallDelta:
+    """Incremental streaming fragment for a single tool call.
+
+    Streaming providers split each tool call across chunks by `index`: the first
+    chunk carries `id` and `name`, and later chunks append `arguments` JSON.
     """
 
     index: int
@@ -41,7 +61,7 @@ class ToolCallDelta:
 
 @dataclass(frozen=True)
 class LLMStreamChunk:
-    """统一后的单次流式增量，屏蔽底层 SDK 的嵌套字段结构。"""
+    """Normalized streaming delta emitted by an `LLMClient`."""
 
     content_delta: str | None = None
     reasoning_delta: str | None = None
@@ -50,15 +70,15 @@ class LLMStreamChunk:
 
 
 class LLMClient(Protocol):
-    """Agent 循环依赖的最小 LLM 接口。"""
+    """Minimal streaming interface required by `AgentLoop`."""
 
     def stream_chat(
         self,
-        messages: list[dict[str, Any]],
+        messages: list[LLMMessage],
         tools: list[dict[str, Any]],
         *,
         thinking_enabled: bool | None = None,
         reasoning_effort: str | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
-        """以流式方式请求一次模型补全，逐片产出文本或 tool_call 增量。"""
+        """Stream one completion turn, yielding text, reasoning, or tool deltas."""
         ...

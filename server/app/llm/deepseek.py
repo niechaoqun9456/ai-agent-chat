@@ -1,4 +1,4 @@
-"""使用官方 openai Python SDK 对接 DeepSeek API。"""
+"""DeepSeek adapter built on the official OpenAI Python SDK."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.llm.client import (
     LLMError,
+    LLMMessage,
     LLMStreamChunk,
     MissingAPIKeyError,
     ToolCallDelta,
@@ -16,8 +17,51 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
 
 
+def format_messages_for_deepseek(
+    messages: list[LLMMessage],
+    *,
+    has_tools: bool,
+) -> list[dict[str, Any]]:
+    """Translate provider-neutral `LLMMessage` objects into DeepSeek wire dicts.
+
+    DeepSeek's thinking + tool-calling protocol requires every assistant message
+    in history to include a `reasoning_content` string when tools are supplied
+    (even if a legacy stored message had `None`).
+    """
+    payload: list[dict[str, Any]] = []
+    for message in messages:
+        wire: dict[str, Any] = {"role": message.role}
+        if message.role == "assistant":
+            wire["content"] = message.content
+            if message.reasoning is not None:
+                wire["reasoning_content"] = message.reasoning
+            elif has_tools:
+                wire["reasoning_content"] = ""
+            if message.tool_calls:
+                wire["tool_calls"] = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                        },
+                    }
+                    for tc in message.tool_calls
+                ]
+        elif message.role == "tool":
+            wire["tool_call_id"] = message.tool_call_id or ""
+            if message.name:
+                wire["name"] = message.name
+            wire["content"] = message.content
+        else:
+            wire["content"] = message.content
+        payload.append(wire)
+    return payload
+
+
 class DeepSeekLLMClient:
-    """DeepSeek 兼容 OpenAI Chat Completions 协议，直接复用官方 SDK 即可。"""
+    """OpenAI-compatible DeepSeek client with thinking and reasoning effort support."""
 
     def __init__(
         self,
@@ -32,7 +76,8 @@ class DeepSeekLLMClient:
         self._model = model
         self._thinking_enabled = thinking_enabled
         self._reasoning_effort = reasoning_effort
-        # 延迟导入并创建 AsyncOpenAI：既避免无 key 时阻塞启动，也减少 b1.tiny 冷启动耗时
+        # Lazily import and construct AsyncOpenAI so the server starts without a key
+        # and avoids paying OpenAI SDK import overhead on cold starts.
         self._client: AsyncOpenAI | None = None
 
     @property
@@ -56,7 +101,7 @@ class DeepSeekLLMClient:
 
     async def stream_chat(
         self,
-        messages: list[dict[str, Any]],
+        messages: list[LLMMessage],
         tools: list[dict[str, Any]],
         *,
         thinking_enabled: bool | None = None,
@@ -74,7 +119,7 @@ class DeepSeekLLMClient:
 
         kwargs: dict[str, Any] = {
             "model": self._model,
-            "messages": messages,
+            "messages": format_messages_for_deepseek(messages, has_tools=bool(tools)),
             "stream": True,
             "extra_body": {
                 "thinking": {"type": "enabled" if effective_thinking else "disabled"},

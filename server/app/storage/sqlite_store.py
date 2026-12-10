@@ -1,11 +1,8 @@
-"""SQLite 多会话与消息历史持久化。
+"""SQLite persistence for multi-session conversation history.
 
-关键设计点：
-除了 user/assistant 文本外，这里还持久化了 assistant 的 `tool_calls_json`
-以及 `role="tool"` 的 `tool_call_id` 和 `name`。
-原因：OpenAI/DeepSeek 协议要求多轮上下文保持完整的
-`user -> assistant(tool_calls) -> tool(tool_call_id) -> assistant` 链路，
-如果只存纯文本，重新加载历史后模型会丢失之前查过的工具结果。
+Stores full tool-calling chains (`user -> assistant(tool_calls) -> tool -> assistant`)
+along with reasoning traces and tool error flags so reloaded sessions preserve
+both model context and UI timeline fidelity.
 """
 
 from __future__ import annotations
@@ -16,11 +13,54 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from app.llm.client import LLMMessage, ToolCall
+
+MessageRole = Literal["system", "user", "assistant", "tool"]
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _serialize_tool_calls(tool_calls: tuple[ToolCall, ...] | list[ToolCall] | None) -> str | None:
+    if not tool_calls:
+        return None
+    return json.dumps(
+        [
+            {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+            for tc in tool_calls
+        ],
+        ensure_ascii=False,
+    )
+
+
+def _deserialize_tool_calls(raw_json: str | None) -> tuple[ToolCall, ...]:
+    if not raw_json:
+        return ()
+    items = json.loads(raw_json)
+    parsed: list[ToolCall] = []
+    for item in items:
+        if "function" in item and isinstance(item["function"], dict):
+            # Support legacy rows stored in OpenAI wire format.
+            fn = item["function"]
+            parsed.append(
+                ToolCall(
+                    id=str(item.get("id") or ""),
+                    name=str(fn.get("name") or ""),
+                    arguments=str(fn.get("arguments") or "{}"),
+                )
+            )
+        else:
+            parsed.append(
+                ToolCall(
+                    id=str(item.get("id") or ""),
+                    name=str(item.get("name") or ""),
+                    arguments=str(item.get("arguments") or "{}"),
+                )
+            )
+    return tuple(parsed)
 
 
 @dataclass(frozen=True)
@@ -43,49 +83,29 @@ class SessionRecord:
 class MessageRecord:
     id: int
     session_id: str
-    role: str
+    role: MessageRole
     content: str | None
-    tool_calls: list[dict[str, Any]] | None
+    tool_calls: tuple[ToolCall, ...]
     tool_call_id: str | None
     name: str | None
     created_at: str
     reasoning_content: str | None = None
+    is_error: bool = False
 
-    def to_openai_message(self) -> dict[str, Any]:
-        """转换为直接传给 OpenAI / DeepSeek Chat Completions API 的字典格式。"""
-        msg: dict[str, Any] = {"role": self.role}
-        if self.role == "assistant":
-            msg["content"] = self.content or ""
-            if self.reasoning_content is not None:
-                msg["reasoning_content"] = self.reasoning_content
-            if self.tool_calls:
-                msg["tool_calls"] = self.tool_calls
-        elif self.role == "tool":
-            msg["tool_call_id"] = self.tool_call_id or ""
-            if self.name:
-                msg["name"] = self.name
-            msg["content"] = self.content or ""
-        else:
-            msg["content"] = self.content or ""
-        return msg
-
-    def to_api_dict(self) -> dict[str, Any]:
-        """返回给前端展示历史消息的结构化数据。"""
-        return {
-            "id": self.id,
-            "session_id": self.session_id,
-            "role": self.role,
-            "content": self.content or "",
-            "reasoning_content": self.reasoning_content or "",
-            "tool_calls": self.tool_calls,
-            "tool_call_id": self.tool_call_id,
-            "name": self.name,
-            "created_at": self.created_at,
-        }
+    def to_llm_message(self) -> LLMMessage:
+        """Convert this stored row into a provider-neutral `LLMMessage`."""
+        return LLMMessage(
+            role=self.role,
+            content=self.content or "",
+            reasoning=self.reasoning_content,
+            tool_calls=self.tool_calls,
+            tool_call_id=self.tool_call_id,
+            name=self.name,
+        )
 
 
 class SQLiteSessionStore:
-    """基于标准库 sqlite3 的轻量会话存储。"""
+    """Lightweight session and message store backed by stdlib sqlite3."""
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
@@ -119,6 +139,7 @@ class SQLiteSessionStore:
                     tool_calls_json TEXT,
                     tool_call_id TEXT,
                     name TEXT,
+                    is_error INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
@@ -127,13 +148,16 @@ class SQLiteSessionStore:
                     ON messages(session_id, id);
                 """
             )
-            # 兼容已存在的旧版 chat.db：补齐 reasoning_content 列
             columns = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(messages)").fetchall()
             }
             if "reasoning_content" not in columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT")
+            if "is_error" not in columns:
+                conn.execute(
+                    "ALTER TABLE messages ADD COLUMN is_error INTEGER NOT NULL DEFAULT 0"
+                )
 
     def create_session(
         self,
@@ -200,7 +224,7 @@ class SQLiteSessionStore:
         ]
 
     def update_title_if_default(self, session_id: str, first_user_message: str) -> None:
-        """首次发消息时，如果会话标题还是默认的“新对话”，自动截取首句作为标题。"""
+        """Replace the default 'New chat' title with a snippet of the first user message."""
         snippet = first_user_message.strip().replace("\n", " ")
         if not snippet:
             return
@@ -223,24 +247,25 @@ class SQLiteSessionStore:
     def append_message(
         self,
         session_id: str,
-        role: str,
+        role: MessageRole,
         content: str | None = None,
-        tool_calls: list[dict[str, Any]] | None = None,
+        tool_calls: tuple[ToolCall, ...] | list[ToolCall] | None = None,
         tool_call_id: str | None = None,
         name: str | None = None,
         reasoning_content: str | None = None,
+        is_error: bool = False,
     ) -> MessageRecord:
         now = _utc_now_iso()
-        tool_calls_json = (
-            json.dumps(tool_calls, ensure_ascii=False) if tool_calls is not None else None
-        )
+        normalized_calls = tuple(tool_calls) if tool_calls else ()
+        tool_calls_json = _serialize_tool_calls(normalized_calls)
         with self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO messages (
-                    session_id, role, content, reasoning_content, tool_calls_json, tool_call_id, name, created_at
+                    session_id, role, content, reasoning_content,
+                    tool_calls_json, tool_call_id, name, is_error, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -250,6 +275,7 @@ class SQLiteSessionStore:
                     tool_calls_json,
                     tool_call_id,
                     name,
+                    int(is_error),
                     now,
                 ),
             )
@@ -263,18 +289,21 @@ class SQLiteSessionStore:
             session_id=session_id,
             role=role,
             content=content,
-            tool_calls=tool_calls,
+            tool_calls=normalized_calls,
             tool_call_id=tool_call_id,
             name=name,
             created_at=now,
             reasoning_content=reasoning_content,
+            is_error=is_error,
         )
 
     def get_messages(self, session_id: str) -> list[MessageRecord]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, session_id, role, content, reasoning_content, tool_calls_json, tool_call_id, name, created_at
+                SELECT
+                    id, session_id, role, content, reasoning_content,
+                    tool_calls_json, tool_call_id, name, is_error, created_at
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY id ASC
@@ -287,13 +316,12 @@ class SQLiteSessionStore:
                 session_id=row["session_id"],
                 role=row["role"],
                 content=row["content"],
-                tool_calls=json.loads(row["tool_calls_json"])
-                if row["tool_calls_json"]
-                else None,
+                tool_calls=_deserialize_tool_calls(row["tool_calls_json"]),
                 tool_call_id=row["tool_call_id"],
                 name=row["name"],
                 created_at=row["created_at"],
                 reasoning_content=row["reasoning_content"],
+                is_error=bool(row["is_error"]),
             )
             for row in rows
         ]

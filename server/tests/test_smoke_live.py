@@ -1,7 +1,7 @@
-"""可选的真实 DeepSeek 冒烟测试：无 DEEPSEEK_API_KEY 时自动 skip。
+"""Optional live DeepSeek smoke test (skipped automatically when DEEPSEEK_API_KEY is unset).
 
-运行方式：
-    DEEPSEEK_API_KEY=sk-xxx uv run pytest -m live -s
+Run manually with:
+    DEEPSEEK_API_KEY="sk-..." uv run pytest -m live -s
 """
 
 from __future__ import annotations

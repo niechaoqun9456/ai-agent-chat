@@ -1,4 +1,4 @@
-"""Agent 运行过程中对外发射的事件类型（最终会被序列化为 SSE 事件流）。"""
+"""Typed events emitted by `AgentLoop` and serialized over SSE."""
 
 from __future__ import annotations
 

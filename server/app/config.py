@@ -1,4 +1,4 @@
-"""应用配置：从环境变量读取，避免在代码中硬编码敏感信息。"""
+"""Application settings loaded from environment variables."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        # 加载仓库根目录的 .env（已存在的进程环境变量优先，不会被覆盖）
+        # Load repo-root and server-level .env files without overriding existing env vars.
         load_dotenv(SERVER_ROOT.parent / ".env", override=False)
         load_dotenv(SERVER_ROOT / ".env", override=False)
 
@@ -54,7 +54,7 @@ class Settings:
         reasoning_effort = raw_effort or "high"
 
         return cls(
-            # 故意允许 key 为 None：无 key 时服务依然可以启动（用于健康检查、历史查询、本地前端联调）
+            # Allow missing key at startup so health checks and history browsing still work.
             deepseek_api_key=raw_key or None,
             deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip(),
             deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash").strip(),
