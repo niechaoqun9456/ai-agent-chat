@@ -72,6 +72,9 @@
 6. **测试分层策略**：
    - 服务端通过 `LLMClient` Protocol 注入 `FakeLLMClient`，确定性测试所有循环分支与 `reasoning_content` 回传，不依赖真实网络；同时保留 `test_smoke_live.py` 验证真实 DeepSeek 连通性。
    - 客户端用 `emit.forEach` 消费 `ChatRepository.streamChat`，`bloc_test + mocktail` 验证状态机迁移，`testWidgets` 用 `StreamController` 驱动逐帧渲染、思考折叠、档位切换与滚动。
+7. **对话历史向上分页**：
+   - `GET /api/sessions/{id}/messages` 支持 `before=<cursor>` 和 `limit=<turns>`，默认返回最新一页完整对话轮次；页边界对齐到 `user` 消息，不会把 `assistant(tool_calls) → tool → assistant` 切断。
+   - 响应额外返回 `has_more` 与 `next_cursor`；客户端使用 `reverse: true` 的列表，距顶部 200px 内触发加载更早一页，短页自动续页，前插去重后保留当前阅读位置；流式增长时按可见消息锚点修正滚动偏移，加载失败后提供 Retry 按钮并阻止在顶部连续自动重试。
 
 ---
 

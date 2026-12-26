@@ -13,6 +13,9 @@ class ChatState extends Equatable {
     this.errorMessage,
     this.baseUrl = AppConfig.defaultBaseUrl,
     this.reasoningEffort = ReasoningEffort.high,
+    this.hasOlderMessages = false,
+    this.olderCursor,
+    this.isLoadingOlder = false,
   });
 
   final ChatStatus status;
@@ -22,6 +25,15 @@ class ChatState extends Equatable {
   final String? errorMessage;
   final String baseUrl;
   final ReasoningEffort reasoningEffort;
+
+  /// True when older history exists before the oldest loaded message.
+  final bool hasOlderMessages;
+
+  /// Cursor to pass as `before` when loading the next older page.
+  final int? olderCursor;
+
+  /// True while an older history page request is in flight.
+  final bool isLoadingOlder;
 
   bool get isBusy =>
       status == ChatStatus.loading || status == ChatStatus.streaming;
@@ -36,6 +48,10 @@ class ChatState extends Equatable {
     bool clearError = false,
     String? baseUrl,
     ReasoningEffort? reasoningEffort,
+    bool? hasOlderMessages,
+    int? olderCursor,
+    bool clearOlderCursor = false,
+    bool? isLoadingOlder,
   }) {
     return ChatState(
       status: status ?? this.status,
@@ -47,17 +63,23 @@ class ChatState extends Equatable {
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       baseUrl: baseUrl ?? this.baseUrl,
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      hasOlderMessages: hasOlderMessages ?? this.hasOlderMessages,
+      olderCursor: clearOlderCursor ? null : (olderCursor ?? this.olderCursor),
+      isLoadingOlder: isLoadingOlder ?? this.isLoadingOlder,
     );
   }
 
   @override
   List<Object?> get props => [
-        status,
-        messages,
-        sessions,
-        currentSessionId,
-        errorMessage,
-        baseUrl,
-        reasoningEffort,
-      ];
+    status,
+    messages,
+    sessions,
+    currentSessionId,
+    errorMessage,
+    baseUrl,
+    reasoningEffort,
+    hasOlderMessages,
+    olderCursor,
+    isLoadingOlder,
+  ];
 }

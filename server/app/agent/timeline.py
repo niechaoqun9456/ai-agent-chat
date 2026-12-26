@@ -12,8 +12,17 @@ from typing import Any
 from app.storage.sqlite_store import MessageRecord
 
 
-def build_timeline_messages(records: list[MessageRecord]) -> list[dict[str, Any]]:
-    """Collapse raw `user / assistant(tool_calls) / tool / assistant` rows into UI turns."""
+def build_timeline_messages(
+    records: list[MessageRecord],
+    *,
+    following_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Collapse raw `user / assistant(tool_calls) / tool / assistant` rows into UI turns.
+
+    `following_user_id` is the user turn immediately after this page, when one
+    exists. It gives a trailing incomplete tool turn the same stable id that a
+    full-history projection would assign.
+    """
     messages: list[dict[str, Any]] = []
     pending_blocks: list[dict[str, Any]] = []
     tool_blocks_by_id: dict[str, dict[str, Any]] = {}
@@ -103,5 +112,10 @@ def build_timeline_messages(records: list[MessageRecord]) -> list[dict[str, Any]
                 target["result"] = content
                 target["is_error"] = record.is_error
 
-    flush_assistant("msg_pending_tools")
+    trailing_id = (
+        f"msg_partial_before_{following_user_id}"
+        if following_user_id is not None
+        else "msg_pending_tools"
+    )
+    flush_assistant(trailing_id)
     return messages

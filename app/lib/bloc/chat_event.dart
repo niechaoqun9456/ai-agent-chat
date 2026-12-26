@@ -72,6 +72,11 @@ final class ChatReasoningEffortChanged extends ChatEvent {
   List<Object?> get props => [effort];
 }
 
+/// Requests one older page of the current session's history.
+final class ChatOlderMessagesRequested extends ChatEvent {
+  const ChatOlderMessagesRequested();
+}
+
 /// Cancels an in-flight assistant response stream.
 final class ChatGenerationCancelled extends ChatEvent {
   const ChatGenerationCancelled();

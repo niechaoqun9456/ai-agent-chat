@@ -105,6 +105,32 @@ class MessageRecord:
         )
 
 
+@dataclass(frozen=True)
+class MessagePage:
+    """One chronological page of messages plus the cursor for older history."""
+
+    messages: list[MessageRecord]
+    has_more: bool
+    next_cursor: int | None
+    following_user_id: int | None = None
+
+
+def _message_from_row(row: sqlite3.Row) -> MessageRecord:
+    return MessageRecord(
+        id=row["id"],
+        session_id=row["session_id"],
+        role=row["role"],
+        content=row["content"],
+        tool_calls=_deserialize_tool_calls(row["tool_calls_json"]),
+        tool_call_id=row["tool_call_id"],
+        name=row["name"],
+        created_at=row["created_at"],
+        reasoning_content=row["reasoning_content"],
+        is_error=bool(row["is_error"]),
+        is_cancelled=bool(row["is_cancelled"]),
+    )
+
+
 class SQLiteSessionStore:
     """Lightweight session and message store backed by stdlib sqlite3."""
 
@@ -319,19 +345,136 @@ class SQLiteSessionStore:
                 """,
                 (session_id,),
             ).fetchall()
-        return [
-            MessageRecord(
-                id=row["id"],
-                session_id=row["session_id"],
-                role=row["role"],
-                content=row["content"],
-                tool_calls=_deserialize_tool_calls(row["tool_calls_json"]),
-                tool_call_id=row["tool_call_id"],
-                name=row["name"],
-                created_at=row["created_at"],
-                reasoning_content=row["reasoning_content"],
-                is_error=bool(row["is_error"]),
-                is_cancelled=bool(row["is_cancelled"]),
+        return [_message_from_row(row) for row in rows]
+
+    def get_messages_page(
+        self,
+        session_id: str,
+        *,
+        before: int | None = None,
+        limit: int = 20,
+    ) -> MessagePage:
+        """Return complete turns in chronological order, loading older turns first.
+
+        A page boundary always aligns to a `user` message so a tool-calling turn
+        is never split across pages. `next_cursor` is the oldest user message id
+        in this page and is passed back as `before` to load earlier turns.
+        """
+        page_limit = max(1, limit)
+
+        def following_user_id(conn: sqlite3.Connection, after_id: int) -> int | None:
+            row = conn.execute(
+                """
+                SELECT id
+                FROM messages
+                WHERE session_id = ? AND role = 'user' AND id > ?
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (session_id, after_id),
+            ).fetchone()
+            return int(row["id"]) if row is not None else None
+
+        with self._connect() as conn:
+            user_rows = conn.execute(
+                """
+                SELECT id
+                FROM messages
+                WHERE session_id = ?
+                  AND role = 'user'
+                  AND (? IS NULL OR id < ?)
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (session_id, before, before, page_limit + 1),
+            ).fetchall()
+            user_ids = [int(row["id"]) for row in user_rows]
+            if user_ids:
+                has_more = len(user_ids) > page_limit
+                page_user_ids = user_ids[:page_limit]
+                oldest_user_id = page_user_ids[-1]
+                if not has_more:
+                    # A legacy session can start with assistant-only rows before
+                    # its first user turn; keep them reachable via the raw fallback.
+                    older_row = conn.execute(
+                        """
+                        SELECT 1 FROM messages
+                        WHERE session_id = ? AND id < ?
+                        LIMIT 1
+                        """,
+                        (session_id, oldest_user_id),
+                    ).fetchone()
+                    if older_row is not None:
+                        has_more = True
+                if before is None:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            id, session_id, role, content, reasoning_content,
+                            tool_calls_json, tool_call_id, name, is_error, is_cancelled, created_at
+                        FROM messages
+                        WHERE session_id = ? AND id >= ?
+                        ORDER BY id ASC
+                        """,
+                        (session_id, oldest_user_id),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            id, session_id, role, content, reasoning_content,
+                            tool_calls_json, tool_call_id, name, is_error, is_cancelled, created_at
+                        FROM messages
+                        WHERE session_id = ? AND id >= ? AND id < ?
+                        ORDER BY id ASC
+                        """,
+                        (session_id, oldest_user_id, before),
+                    ).fetchall()
+                messages = [_message_from_row(row) for row in rows]
+                return MessagePage(
+                    messages=messages,
+                    has_more=has_more,
+                    next_cursor=oldest_user_id if has_more else None,
+                    following_user_id=(
+                        following_user_id(conn, messages[-1].id) if messages else None
+                    ),
+                )
+
+            # Legacy sessions may contain assistant-only rows with no user turn.
+            if before is None:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        id, session_id, role, content, reasoning_content,
+                        tool_calls_json, tool_call_id, name, is_error, is_cancelled, created_at
+                    FROM messages
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (session_id, page_limit + 1),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        id, session_id, role, content, reasoning_content,
+                        tool_calls_json, tool_call_id, name, is_error, is_cancelled, created_at
+                    FROM messages
+                    WHERE session_id = ? AND id < ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (session_id, before, page_limit + 1),
+                ).fetchall()
+            has_more = len(rows) > page_limit
+            page_rows = list(reversed(rows[:page_limit]))
+            messages = [_message_from_row(row) for row in page_rows]
+            return MessagePage(
+                messages=messages,
+                has_more=has_more,
+                next_cursor=int(page_rows[0]["id"]) if has_more and page_rows else None,
+                following_user_id=(
+                    following_user_id(conn, messages[-1].id) if messages else None
+                ),
             )
-            for row in rows
-        ]

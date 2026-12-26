@@ -122,7 +122,11 @@ void main() {
             .having((s) => s.currentSessionId, 'sessionId', 'sess_err'),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.error)
-            .having((s) => s.errorMessage, 'error', 'DEEPSEEK_API_KEY is not set')
+            .having(
+              (s) => s.errorMessage,
+              'error',
+              'DEEPSEEK_API_KEY is not set',
+            )
             .having((s) => s.messages.length, 'messages.length', 1),
       ],
     );
@@ -147,11 +151,19 @@ void main() {
         isA<ChatState>().having((s) => s.status, 'status', ChatStatus.loading),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having((s) => s.messages.last.content, 'content', 'Once upon a time'),
+            .having(
+              (s) => s.messages.last.content,
+              'content',
+              'Once upon a time',
+            ),
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.error)
             .having((s) => s.errorMessage, 'error', 'network disconnected')
-            .having((s) => s.messages.last.content, 'content', 'Once upon a time')
+            .having(
+              (s) => s.messages.last.content,
+              'content',
+              'Once upon a time',
+            )
             .having((s) => s.messages.last.isStreaming, 'isStreaming', false),
       ],
     );
@@ -166,10 +178,13 @@ void main() {
           return currentUrl;
         });
         when(() => repository.getSessionMessages('s_old')).thenAnswer(
-          (_) async => [
-            ChatMessage.user(id: 'm1', content: 'old question'),
-            ChatMessage.assistant(id: 'm2', content: 'old answer'),
-          ],
+          (_) async => ChatHistoryPage(
+            messages: [
+              ChatMessage.user(id: 'm1', content: 'old question'),
+              ChatMessage.assistant(id: 'm2', content: 'old answer'),
+            ],
+            hasMore: false,
+          ),
         );
         return ChatBloc(repository: repository);
       },
@@ -183,10 +198,258 @@ void main() {
         isA<ChatState>()
             .having((s) => s.status, 'status', ChatStatus.done)
             .having((s) => s.currentSessionId, 'sessionId', 's_old')
-            .having((s) => s.messages.length, 'messages.length', 2),
-        isA<ChatState>()
-            .having((s) => s.baseUrl, 'baseUrl', 'https://box.example.com'),
+            .having((s) => s.messages.length, 'messages.length', 2)
+            .having((s) => s.hasOlderMessages, 'hasOlderMessages', false),
+        isA<ChatState>().having(
+          (s) => s.baseUrl,
+          'baseUrl',
+          'https://box.example.com',
+        ),
       ],
+    );
+
+    blocTest<ChatBloc, ChatState>(
+      'loads older history with before cursor, prepends it, and updates paging state',
+      build: () {
+        when(() => repository.getSessionMessages('s_hist')).thenAnswer(
+          (_) async => ChatHistoryPage(
+            messages: [
+              ChatMessage.user(id: 'm3', content: 'newer question'),
+              ChatMessage.assistant(id: 'm4', content: 'newer answer'),
+            ],
+            hasMore: true,
+            nextCursor: 30,
+          ),
+        );
+        when(() => repository.getSessionMessages('s_hist', before: 30))
+            .thenAnswer(
+              (_) async => ChatHistoryPage(
+                messages: [
+                  ChatMessage.user(id: 'm1', content: 'older question'),
+                  ChatMessage.assistant(id: 'm2', content: 'older answer'),
+                ],
+                hasMore: false,
+              ),
+            );
+        return ChatBloc(repository: repository);
+      },
+      act: (bloc) async {
+        bloc.add(const ChatSessionSelected('s_hist'));
+        await bloc.stream.firstWhere(
+          (s) => s.currentSessionId == 's_hist' && s.status == ChatStatus.done,
+        );
+        bloc.add(const ChatOlderMessagesRequested());
+      },
+      expect: () => [
+        isA<ChatState>().having((s) => s.status, 'status', ChatStatus.loading),
+        isA<ChatState>()
+            .having((s) => s.currentSessionId, 'currentSessionId', 's_hist')
+            .having((s) => s.messages.length, 'messages.length', 2)
+            .having((s) => s.hasOlderMessages, 'hasOlderMessages', true)
+            .having((s) => s.olderCursor, 'olderCursor', 30)
+            .having((s) => s.isLoadingOlder, 'isLoadingOlder', false),
+        isA<ChatState>().having(
+          (s) => s.isLoadingOlder,
+          'isLoadingOlder',
+          true,
+        ),
+        isA<ChatState>()
+            .having(
+              (s) => s.messages.map((m) => m.id).toList(),
+              'message ids',
+              ['m1', 'm2', 'm3', 'm4'],
+            )
+            .having((s) => s.hasOlderMessages, 'hasOlderMessages', false)
+            .having((s) => s.olderCursor, 'olderCursor', isNull)
+            .having((s) => s.isLoadingOlder, 'isLoadingOlder', false),
+      ],
+      verify: (bloc) {
+        verify(() => repository.getSessionMessages('s_hist', before: 30))
+            .called(1);
+      },
+    );
+
+    test(
+      'older load failure does not clobber an active streaming turn',
+      () async {
+        final olderCompleter = Completer<ChatHistoryPage>();
+        final controller = StreamController<ChatSseEvent>();
+        addTearDown(() => unawaited(controller.close()));
+        when(() => repository.getSessionMessages('s_hist')).thenAnswer(
+          (_) async => ChatHistoryPage(
+            messages: [
+              ChatMessage.user(id: 'm3', content: 'newer question'),
+              ChatMessage.assistant(id: 'm4', content: 'newer answer'),
+            ],
+            hasMore: true,
+            nextCursor: 30,
+          ),
+        );
+        when(() => repository.getSessionMessages('s_hist', before: 30))
+            .thenAnswer((_) => olderCompleter.future);
+        when(
+          () => repository.streamChat(
+            message: 'hello',
+            sessionId: 's_hist',
+            abortTrigger: any(named: 'abortTrigger'),
+          ),
+        ).thenAnswer((_) => controller.stream);
+
+        final bloc = ChatBloc(repository: repository);
+        addTearDown(bloc.close);
+        bloc.add(const ChatSessionSelected('s_hist'));
+        await bloc.stream.firstWhere(
+          (s) => s.currentSessionId == 's_hist' && s.status == ChatStatus.done,
+        );
+        bloc.add(const ChatOlderMessagesRequested());
+        await bloc.stream.firstWhere((s) => s.isLoadingOlder);
+
+        bloc.add(const ChatMessageSent('hello'));
+        await bloc.stream.firstWhere((s) => s.status == ChatStatus.loading);
+        controller.add(const TokenSseEvent(delta: 'Partial'));
+        await bloc.stream.firstWhere(
+          (s) =>
+              s.status == ChatStatus.streaming &&
+              s.messages.last.content == 'Partial',
+        );
+
+        olderCompleter.completeError(ChatApiException('offline'));
+        await bloc.stream.firstWhere(
+          (s) => !s.isLoadingOlder && s.status == ChatStatus.streaming,
+        );
+
+        expect(bloc.state.status, ChatStatus.streaming);
+        expect(bloc.state.errorMessage, isNull);
+        expect(bloc.state.messages.last.content, 'Partial');
+      },
+    );
+
+    test('older load success does not clear an unrelated send error', () async {
+      final olderCompleter = Completer<ChatHistoryPage>();
+      when(() => repository.getSessionMessages('s_hist')).thenAnswer(
+        (_) async => ChatHistoryPage(
+          messages: [
+            ChatMessage.user(id: 'm3', content: 'newer question'),
+            ChatMessage.assistant(id: 'm4', content: 'newer answer'),
+          ],
+          hasMore: true,
+          nextCursor: 30,
+        ),
+      );
+      when(() => repository.getSessionMessages('s_hist', before: 30))
+          .thenAnswer((_) => olderCompleter.future);
+      when(
+        () => repository.streamChat(
+          message: 'hello',
+          sessionId: 's_hist',
+          abortTrigger: any(named: 'abortTrigger'),
+        ),
+      ).thenAnswer(
+        (_) => Stream<ChatSseEvent>.error(ChatApiException('network down')),
+      );
+
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+      bloc.add(const ChatSessionSelected('s_hist'));
+      await bloc.stream.firstWhere(
+        (s) => s.currentSessionId == 's_hist' && s.status == ChatStatus.done,
+      );
+      bloc.add(const ChatOlderMessagesRequested());
+      await bloc.stream.firstWhere((s) => s.isLoadingOlder);
+      bloc.add(const ChatMessageSent('hello'));
+      await bloc.stream.firstWhere(
+        (s) => s.status == ChatStatus.error && s.errorMessage == 'network down',
+      );
+
+      olderCompleter.complete(
+        ChatHistoryPage(
+          messages: [
+            ChatMessage.user(id: 'm1', content: 'older question'),
+            ChatMessage.assistant(id: 'm2', content: 'older answer'),
+          ],
+          hasMore: false,
+        ),
+      );
+      await bloc.stream.firstWhere(
+        (s) => !s.isLoadingOlder && s.messages.any((m) => m.id == 'm1'),
+      );
+
+      expect(bloc.state.status, ChatStatus.error);
+      expect(bloc.state.errorMessage, 'network down');
+      expect(bloc.state.messages.map((m) => m.id).toList(), [
+        'm1',
+        'm2',
+        'm3',
+        'm4',
+        bloc.state.messages.last.id,
+      ]);
+    });
+
+    test(
+      'deleting a pending session ignores its in-flight selection response',
+      () async {
+        final selectionCompleter = Completer<ChatHistoryPage>();
+        when(() => repository.getSessionMessages('s_b'))
+            .thenAnswer((_) => selectionCompleter.future);
+        when(() => repository.deleteSession('s_b')).thenAnswer((_) async {});
+
+        final bloc = ChatBloc(repository: repository);
+        addTearDown(bloc.close);
+        bloc.add(const ChatSessionSelected('s_b'));
+        await bloc.stream.firstWhere((s) => s.status == ChatStatus.loading);
+        bloc.add(const ChatSessionDeleted('s_b'));
+        await bloc.stream.firstWhere((s) => s.status == ChatStatus.initial);
+
+        selectionCompleter.complete(
+          ChatHistoryPage(
+            messages: [ChatMessage.user(id: 'm1', content: 'stale')],
+            hasMore: false,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(bloc.state.currentSessionId, isNull);
+        expect(bloc.state.messages, isEmpty);
+        expect(bloc.state.status, ChatStatus.initial);
+      },
+    );
+
+    test(
+      'deleting the old current session keeps a pending new selection alive',
+      () async {
+        final selectionCompleter = Completer<ChatHistoryPage>();
+        when(() => repository.getSessionMessages('s_a')).thenAnswer(
+          (_) async => ChatHistoryPage(
+            messages: [ChatMessage.user(id: 'a1', content: 'A')],
+            hasMore: false,
+          ),
+        );
+        when(() => repository.getSessionMessages('s_b'))
+            .thenAnswer((_) => selectionCompleter.future);
+        when(() => repository.deleteSession('s_a')).thenAnswer((_) async {});
+
+        final bloc = ChatBloc(repository: repository);
+        addTearDown(bloc.close);
+        bloc.add(const ChatSessionSelected('s_a'));
+        await bloc.stream.firstWhere((s) => s.currentSessionId == 's_a');
+        bloc.add(const ChatSessionSelected('s_b'));
+        await bloc.stream.firstWhere((s) => s.status == ChatStatus.loading);
+        bloc.add(const ChatSessionDeleted('s_a'));
+        await bloc.stream.firstWhere(
+          (s) => s.currentSessionId == null && s.messages.isEmpty,
+        );
+
+        selectionCompleter.complete(
+          ChatHistoryPage(
+            messages: [ChatMessage.user(id: 'b1', content: 'B')],
+            hasMore: false,
+          ),
+        );
+        await bloc.stream.firstWhere((s) => s.currentSessionId == 's_b');
+
+        expect(bloc.state.messages.single.id, 'b1');
+        expect(bloc.state.status, ChatStatus.done);
+      },
     );
 
     blocTest<ChatBloc, ChatState>(
@@ -225,7 +488,8 @@ void main() {
         );
         return ChatBloc(repository: repository);
       },
-      act: (bloc) => bloc.add(const ChatMessageSent('Compare Shanghai and Tokyo')),
+      act: (bloc) =>
+          bloc.add(const ChatMessageSent('Compare Shanghai and Tokyo')),
       verify: (bloc) {
         final assistant = bloc.state.messages.last;
         expect(bloc.state.status, ChatStatus.done);
@@ -243,7 +507,11 @@ void main() {
           assistant.blocks[1],
           isA<ToolCallBlock>()
               .having((b) => b.trace.name, 'name', 'get_weather')
-              .having((b) => b.trace.status, 'status', ToolCallStatus.completed),
+              .having(
+                (b) => b.trace.status,
+                'status',
+                ToolCallStatus.completed,
+              ),
         );
         expect(
           assistant.blocks[2],
@@ -253,8 +521,11 @@ void main() {
         );
         expect(
           assistant.blocks[3],
-          isA<TextBlock>()
-              .having((b) => b.content, 'content', 'Shanghai is 22°C.'),
+          isA<TextBlock>().having(
+            (b) => b.content,
+            'content',
+            'Shanghai is 22°C.',
+          ),
         );
       },
     );
@@ -272,7 +543,11 @@ void main() {
         ).thenAnswer(
           (_) => Stream<ChatSseEvent>.fromIterable(const [
             TokenSseEvent(delta: 'Solved.'),
-            DoneSseEvent(sessionId: 's_max', finishReason: 'stop', iterations: 1),
+            DoneSseEvent(
+              sessionId: 's_max',
+              finishReason: 'stop',
+              iterations: 1,
+            ),
           ]),
         );
         return ChatBloc(repository: repository);
@@ -319,121 +594,135 @@ void main() {
   });
 
   group('HttpChatRepository timeline decoding', () {
-    test('decodes server timeline blocks including explicit tool is_error flag', () async {
-      final mockClient = MockClient((request) async {
-        expect(request.url.path, '/api/sessions/s_hist/messages');
-        return http.Response.bytes(
-          utf8.encode(
-            jsonEncode({
-              'session': {
-                'id': 's_hist',
-                'title': 'Weather',
-                'created_at': '2026-12-09',
-                'updated_at': '2026-12-09',
-              },
-              'messages': [
-                {
-                  'id': 'msg_1',
-                  'role': 'user',
-                  'blocks': [
-                    {'type': 'text', 'id': 'text_1', 'content': 'Shanghai weather?'},
-                  ],
+    test(
+      'decodes server timeline blocks including explicit tool is_error flag',
+      () async {
+        final mockClient = MockClient((request) async {
+          expect(request.url.path, '/api/sessions/s_hist/messages');
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'session': {
+                  'id': 's_hist',
+                  'title': 'Weather',
+                  'created_at': '2026-12-09',
+                  'updated_at': '2026-12-09',
                 },
-                {
-                  'id': 'msg_4',
-                  'role': 'assistant',
-                  'blocks': [
-                    {
-                      'type': 'thinking',
-                      'id': 'think_2',
-                      'content': 'Call get_weather for Shanghai.',
-                    },
-                    {
-                      'type': 'tool_call',
-                      'id': 'tc_1',
-                      'name': 'get_weather',
-                      'arguments': '{"city":"Shanghai"}',
-                      'result': '{"city":"Shanghai","temperature":22,"condition":"Sunny"}',
-                      'is_error': false,
-                    },
-                    {
-                      'type': 'tool_call',
-                      'id': 'tc_2',
-                      'name': 'backup_lookup',
-                      'arguments': '{}',
-                      'result': 'timed out after 5s',
-                      'is_error': true,
-                    },
-                    {
-                      'type': 'thinking',
-                      'id': 'think_4',
-                      'content': 'Got 22°C Sunny, summarize clearly.',
-                    },
-                    {
-                      'type': 'text',
-                      'id': 'text_4',
-                      'content': 'Shanghai is 22°C and sunny.',
-                    },
-                  ],
-                },
-              ],
-            }),
-          ),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
+                'messages': [
+                  {
+                    'id': 'msg_1',
+                    'role': 'user',
+                    'blocks': [
+                      {
+                        'type': 'text',
+                        'id': 'text_1',
+                        'content': 'Shanghai weather?',
+                      },
+                    ],
+                  },
+                  {
+                    'id': 'msg_4',
+                    'role': 'assistant',
+                    'blocks': [
+                      {
+                        'type': 'thinking',
+                        'id': 'think_2',
+                        'content': 'Call get_weather for Shanghai.',
+                      },
+                      {
+                        'type': 'tool_call',
+                        'id': 'tc_1',
+                        'name': 'get_weather',
+                        'arguments': '{"city":"Shanghai"}',
+                        'result': '{"city":"Shanghai","temperature":22,"condition":"Sunny"}',
+                        'is_error': false,
+                      },
+                      {
+                        'type': 'tool_call',
+                        'id': 'tc_2',
+                        'name': 'backup_lookup',
+                        'arguments': '{}',
+                        'result': 'timed out after 5s',
+                        'is_error': true,
+                      },
+                      {
+                        'type': 'thinking',
+                        'id': 'think_4',
+                        'content': 'Got 22°C Sunny, summarize clearly.',
+                      },
+                      {
+                        'type': 'text',
+                        'id': 'text_4',
+                        'content': 'Shanghai is 22°C and sunny.',
+                      },
+                    ],
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+
+        final repo = HttpChatRepository(
+          baseUrl: 'http://127.0.0.1:8000',
+          httpClient: mockClient,
         );
-      });
+        final page = await repo.getSessionMessages('s_hist');
+        final messages = page.messages;
 
-      final repo = HttpChatRepository(
-        baseUrl: 'http://127.0.0.1:8000',
-        httpClient: mockClient,
-      );
-      final messages = await repo.getSessionMessages('s_hist');
-
-      expect(messages.length, 2);
-      expect(messages[0].content, 'Shanghai weather?');
-      final assistant = messages[1];
-      expect(assistant.content, 'Shanghai is 22°C and sunny.');
-      expect(assistant.blocks.length, 5);
-      expect(
-        assistant.blocks[0],
-        isA<ThinkingBlock>().having(
-          (b) => b.content,
-          'content',
-          'Call get_weather for Shanghai.',
-        ),
-      );
-      expect(
-        assistant.blocks[1],
-        isA<ToolCallBlock>()
-            .having((b) => b.trace.name, 'name', 'get_weather')
-            .having((b) => b.trace.status, 'status', ToolCallStatus.completed)
-            .having((b) => b.trace.result, 'result', contains('"temperature":22')),
-      );
-      expect(
-        assistant.blocks[2],
-        isA<ToolCallBlock>()
-            .having((b) => b.trace.name, 'name', 'backup_lookup')
-            .having((b) => b.trace.status, 'status', ToolCallStatus.failed)
-            .having((b) => b.trace.result, 'result', 'timed out after 5s'),
-      );
-      expect(
-        assistant.blocks[3],
-        isA<ThinkingBlock>().having(
-          (b) => b.content,
-          'content',
-          'Got 22°C Sunny, summarize clearly.',
-        ),
-      );
-      expect(
-        assistant.blocks[4],
-        isA<TextBlock>().having(
-          (b) => b.content,
-          'content',
-          'Shanghai is 22°C and sunny.',
-        ),
-      );
-    });
+        expect(page.hasMore, isFalse);
+        expect(page.nextCursor, isNull);
+        expect(messages.length, 2);
+        expect(messages[0].content, 'Shanghai weather?');
+        final assistant = messages[1];
+        expect(assistant.content, 'Shanghai is 22°C and sunny.');
+        expect(assistant.blocks.length, 5);
+        expect(
+          assistant.blocks[0],
+          isA<ThinkingBlock>().having(
+            (b) => b.content,
+            'content',
+            'Call get_weather for Shanghai.',
+          ),
+        );
+        expect(
+          assistant.blocks[1],
+          isA<ToolCallBlock>()
+              .having((b) => b.trace.name, 'name', 'get_weather')
+              .having((b) => b.trace.status, 'status', ToolCallStatus.completed)
+              .having(
+                (b) => b.trace.result,
+                'result',
+                contains('"temperature":22'),
+              ),
+        );
+        expect(
+          assistant.blocks[2],
+          isA<ToolCallBlock>()
+              .having((b) => b.trace.name, 'name', 'backup_lookup')
+              .having((b) => b.trace.status, 'status', ToolCallStatus.failed)
+              .having((b) => b.trace.result, 'result', 'timed out after 5s'),
+        );
+        expect(
+          assistant.blocks[3],
+          isA<ThinkingBlock>().having(
+            (b) => b.content,
+            'content',
+            'Got 22°C Sunny, summarize clearly.',
+          ),
+        );
+        expect(
+          assistant.blocks[4],
+          isA<TextBlock>().having(
+            (b) => b.content,
+            'content',
+            'Shanghai is 22°C and sunny.',
+          ),
+        );
+      },
+    );
 
     test('decodes the cancelled flag on a stopped assistant turn', () async {
       final mockClient = MockClient((request) async {
@@ -478,7 +767,8 @@ void main() {
         baseUrl: 'http://127.0.0.1:8000',
         httpClient: mockClient,
       );
-      final messages = await repo.getSessionMessages('s_stop');
+      final page = await repo.getSessionMessages('s_stop');
+      final messages = page.messages;
 
       expect(messages.last.isCancelled, isTrue);
       expect(messages.last.isStreaming, isFalse);
@@ -486,12 +776,62 @@ void main() {
       expect(messages.last.blocks.single, isA<ThinkingBlock>());
     });
 
+    test(
+      'sends before/limit pagination params and decodes older-page metadata',
+      () async {
+        final mockClient = MockClient((request) async {
+          expect(request.url.path, '/api/sessions/s_page/messages');
+          expect(request.url.queryParameters, {'limit': '20', 'before': '42'});
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'session': {
+                  'id': 's_page',
+                  'title': 'Paged',
+                  'created_at': '2026-12-11',
+                  'updated_at': '2026-12-11',
+                },
+                'messages': [
+                  {
+                    'id': 'msg_7',
+                    'role': 'user',
+                    'blocks': [
+                      {
+                        'type': 'text',
+                        'id': 'text_7',
+                        'content': 'Earlier question',
+                      },
+                    ],
+                  },
+                ],
+                'has_more': true,
+                'next_cursor': 12,
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+
+        final repo = HttpChatRepository(
+          baseUrl: 'http://127.0.0.1:8000',
+          httpClient: mockClient,
+        );
+        final page = await repo.getSessionMessages('s_page', before: 42);
+
+        expect(page.messages.single.content, 'Earlier question');
+        expect(page.hasMore, isTrue);
+        expect(page.nextCursor, 12);
+      },
+    );
+
     test('streamChat sends thinking and reasoning_effort payload per effort choice', () async {
       final capturedBodies = <Map<String, dynamic>>[];
       final mockClient = MockClient.streaming((request, bodyStream) async {
         final rawBody = await bodyStream.bytesToString();
         capturedBodies.add(jsonDecode(rawBody) as Map<String, dynamic>);
-        const sse = 'event: done\ndata: {"session_id":"s1","finish_reason":"stop","iterations":1}\n\n';
+        const sse =
+            'event: done\ndata: {"session_id":"s1","finish_reason":"stop","iterations":1}\n\n';
         return http.StreamedResponse(
           Stream.value(utf8.encode(sse)),
           200,
@@ -529,7 +869,8 @@ void main() {
           abortTrigger: any(named: 'abortTrigger'),
         ),
       ).thenAnswer((invocation) {
-        final trigger = invocation.namedArguments[#abortTrigger] as Future<void>?;
+        final trigger =
+            invocation.namedArguments[#abortTrigger] as Future<void>?;
         // Mirror HttpChatRepository: aborting closes the response stream.
         trigger?.whenComplete(() {
           abortFired = true;
@@ -545,7 +886,11 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       controller.add(
-        const ToolCallSseEvent(id: 'tc_run', name: 'get_weather', arguments: '{"city":"Beijing"}'),
+        const ToolCallSseEvent(
+          id: 'tc_run',
+          name: 'get_weather',
+          arguments: '{"city":"Beijing"}',
+        ),
       );
       controller.add(const TokenSseEvent(delta: 'Partial answer'));
       await Future<void>.delayed(Duration.zero);
@@ -565,19 +910,22 @@ void main() {
       expect(assistant.toolCalls.single.result, 'Cancelled');
     });
 
-    test('HttpChatRepository swallows RequestAbortedException on user cancel', () async {
-      final mockClient = MockClient.streaming((request, bodyStream) async {
-        throw http.RequestAbortedException(request.url);
-      });
-      final repo = HttpChatRepository(
-        baseUrl: 'http://127.0.0.1:8000',
-        httpClient: mockClient,
-      );
-      final abort = Completer<void>()..complete();
-      final events = await repo
-          .streamChat(message: 'abort me', abortTrigger: abort.future)
-          .toList();
-      expect(events, isEmpty);
-    });
+    test(
+      'HttpChatRepository swallows RequestAbortedException on user cancel',
+      () async {
+        final mockClient = MockClient.streaming((request, bodyStream) async {
+          throw http.RequestAbortedException(request.url);
+        });
+        final repo = HttpChatRepository(
+          baseUrl: 'http://127.0.0.1:8000',
+          httpClient: mockClient,
+        );
+        final abort = Completer<void>()..complete();
+        final events = await repo
+            .streamChat(message: 'abort me', abortTrigger: abort.future)
+            .toList();
+        expect(events, isEmpty);
+      },
+    );
   });
 }

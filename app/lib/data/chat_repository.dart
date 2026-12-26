@@ -8,6 +8,19 @@ import 'package:ai_chat_app/models/chat_sse_event.dart';
 import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:http/http.dart' as http;
 
+/// One chronological page of history plus the cursor for older turns.
+class ChatHistoryPage {
+  const ChatHistoryPage({
+    required this.messages,
+    required this.hasMore,
+    this.nextCursor,
+  });
+
+  final List<ChatMessage> messages;
+  final bool hasMore;
+  final int? nextCursor;
+}
+
 /// Data repository interface consumed by [ChatBloc] and mocked in unit tests.
 abstract class ChatRepository {
   String get baseUrl;
@@ -17,7 +30,11 @@ abstract class ChatRepository {
 
   Future<ChatSession> createSession({String title = 'New chat'});
 
-  Future<List<ChatMessage>> getSessionMessages(String sessionId);
+  Future<ChatHistoryPage> getSessionMessages(
+    String sessionId, {
+    int? before,
+    int limit = 20,
+  });
 
   Future<void> deleteSession(String sessionId);
 
@@ -41,11 +58,11 @@ class ChatApiException implements Exception {
 
 /// HTTP implementation that streams SSE responses via `http.Client.send`.
 class HttpChatRepository implements ChatRepository {
-  HttpChatRepository({
-    String? baseUrl,
-    http.Client? httpClient,
-  })  : _baseUrl = AppConfig.normalizeBaseUrl(baseUrl ?? AppConfig.defaultBaseUrl),
-        _httpClient = httpClient ?? http.Client();
+  HttpChatRepository({String? baseUrl, http.Client? httpClient})
+    : _baseUrl = AppConfig.normalizeBaseUrl(
+        baseUrl ?? AppConfig.defaultBaseUrl,
+      ),
+      _httpClient = httpClient ?? http.Client();
 
   String _baseUrl;
   final http.Client _httpClient;
@@ -58,7 +75,12 @@ class HttpChatRepository implements ChatRepository {
     _baseUrl = AppConfig.normalizeBaseUrl(value);
   }
 
-  Uri _uri(String path) => Uri.parse('$_baseUrl$path');
+  Uri _uri(String path, [Map<String, String>? queryParameters]) {
+    final uri = Uri.parse('$_baseUrl$path');
+    return queryParameters == null
+        ? uri
+        : uri.replace(queryParameters: queryParameters);
+  }
 
   @override
   Future<List<ChatSession>> listSessions() async {
@@ -69,7 +91,8 @@ class HttpChatRepository implements ChatRepository {
         statusCode: response.statusCode,
       );
     }
-    final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    final data =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
     final items = (data['sessions'] as List<dynamic>? ?? const []);
     return items
         .map((item) => ChatSession.fromJson(item as Map<String, dynamic>))
@@ -89,23 +112,44 @@ class HttpChatRepository implements ChatRepository {
         statusCode: response.statusCode,
       );
     }
-    final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    final data =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
     return ChatSession.fromJson(data);
   }
 
   @override
-  Future<List<ChatMessage>> getSessionMessages(String sessionId) async {
-    final response = await _httpClient.get(_uri('/api/sessions/$sessionId/messages'));
+  Future<ChatHistoryPage> getSessionMessages(
+    String sessionId, {
+    int? before,
+    int limit = 20,
+  }) async {
+    final query = <String, String>{
+      'limit': '$limit',
+      if (before != null) 'before': '$before',
+    };
+    final response = await _httpClient.get(
+      _uri('/api/sessions/$sessionId/messages', query),
+    );
     if (response.statusCode != 200) {
       throw ChatApiException(
         'Failed to load messages (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
     }
-    final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    final data =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
     final items = (data['messages'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>();
-    return items.map(ChatMessage.fromJson).toList();
+    final messages = items.map(ChatMessage.fromJson).toList();
+    final rawCursor = data['next_cursor'];
+    final nextCursor = rawCursor is int
+        ? rawCursor
+        : (rawCursor is num ? rawCursor.toInt() : int.tryParse('$rawCursor'));
+    return ChatHistoryPage(
+      messages: messages,
+      hasMore: (data['has_more'] as bool?) ?? false,
+      nextCursor: nextCursor,
+    );
   }
 
   @override
@@ -128,20 +172,21 @@ class HttpChatRepository implements ChatRepository {
   }) async* {
     // Use AbortableRequest + client.send() so SSE frames stream incrementally
     // and user-initiated cancellation aborts the underlying HTTP connection.
-    final request = http.AbortableRequest(
-      'POST',
-      _uri('/api/chat/stream'),
-      abortTrigger: abortTrigger,
-    )
-      ..headers['Content-Type'] = 'application/json'
-      ..headers['Accept'] = 'text/event-stream'
-      ..body = jsonEncode({
-        'message': message,
-        'session_id': ?sessionId,
-        'thinking': reasoningEffort.thinkingEnabled,
-        if (reasoningEffort.apiValue != null)
-          'reasoning_effort': reasoningEffort.apiValue,
-      });
+    final request =
+        http.AbortableRequest(
+            'POST',
+            _uri('/api/chat/stream'),
+            abortTrigger: abortTrigger,
+          )
+          ..headers['Content-Type'] = 'application/json'
+          ..headers['Accept'] = 'text/event-stream'
+          ..body = jsonEncode({
+            'message': message,
+            'session_id': ?sessionId,
+            'thinking': reasoningEffort.thinkingEnabled,
+            if (reasoningEffort.apiValue != null)
+              'reasoning_effort': reasoningEffort.apiValue,
+          });
 
     final http.StreamedResponse response;
     try {

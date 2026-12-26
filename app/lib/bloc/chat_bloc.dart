@@ -18,11 +18,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   ChatBloc({
     required ChatRepository repository,
     ChatStreamReducer? streamReducer,
-  })  : _repository = repository,
-        _streamReducer = streamReducer ?? ChatStreamReducer(),
-        super(ChatState(baseUrl: repository.baseUrl)) {
+  }) : _repository = repository,
+       _streamReducer = streamReducer ?? ChatStreamReducer(),
+       super(ChatState(baseUrl: repository.baseUrl)) {
     on<ChatSessionsLoaded>(_onSessionsLoaded);
     on<ChatSessionSelected>(_onSessionSelected);
+    on<ChatOlderMessagesRequested>(_onOlderMessagesRequested);
     on<ChatNewSessionStarted>(_onNewSessionStarted);
     on<ChatSessionDeleted>(_onSessionDeleted);
     on<ChatMessageSent>(_onMessageSent);
@@ -35,8 +36,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final ChatRepository _repository;
   final ChatStreamReducer _streamReducer;
   int _messageSeq = 0;
+  int _historyEpoch = 0;
+  String? _pendingSessionId;
   Completer<void>? _activeAbortCompleter;
   bool _cancelledCurrentTurn = false;
+
+  bool _isOlderLoadError(String? message) =>
+      message != null && message.startsWith('Failed to load earlier messages:');
 
   @override
   Future<void> close() {
@@ -59,10 +65,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       final sessions = await _repository.listSessions();
       emit(state.copyWith(sessions: sessions, clearError: true));
     } catch (e) {
-      emit(state.copyWith(
-        status: ChatStatus.error,
-        errorMessage: 'Failed to load sessions: $e',
-      ));
+      emit(
+        state.copyWith(
+          status: ChatStatus.error,
+          errorMessage: 'Failed to load sessions: $e',
+        ),
+      );
     }
   }
 
@@ -71,20 +79,98 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) async {
     if (state.isBusy) return;
-    emit(state.copyWith(status: ChatStatus.loading, clearError: true));
-    try {
-      final history = await _repository.getSessionMessages(event.sessionId);
-      emit(state.copyWith(
-        status: ChatStatus.done,
-        currentSessionId: event.sessionId,
-        messages: history,
+    final requestId = ++_historyEpoch;
+    _pendingSessionId = event.sessionId;
+    emit(
+      state.copyWith(
+        status: ChatStatus.loading,
+        isLoadingOlder: false,
         clearError: true,
-      ));
+      ),
+    );
+    try {
+      final page = await _repository.getSessionMessages(event.sessionId);
+      if (requestId != _historyEpoch) return;
+      if (_pendingSessionId == event.sessionId) _pendingSessionId = null;
+      emit(
+        state.copyWith(
+          status: ChatStatus.done,
+          currentSessionId: event.sessionId,
+          messages: page.messages,
+          hasOlderMessages: page.hasMore,
+          olderCursor: page.nextCursor,
+          clearOlderCursor: page.nextCursor == null,
+          isLoadingOlder: false,
+          clearError: true,
+        ),
+      );
     } catch (e) {
-      emit(state.copyWith(
-        status: ChatStatus.error,
-        errorMessage: 'Failed to load messages: $e',
-      ));
+      if (requestId != _historyEpoch) return;
+      if (_pendingSessionId == event.sessionId) _pendingSessionId = null;
+      emit(
+        state.copyWith(
+          status: ChatStatus.error,
+          errorMessage: 'Failed to load messages: $e',
+          isLoadingOlder: false,
+        ),
+      );
+    }
+  }
+
+  Future<void> _onOlderMessagesRequested(
+    ChatOlderMessagesRequested event,
+    Emitter<ChatState> emit,
+  ) async {
+    final sessionId = state.currentSessionId;
+    final cursor = state.olderCursor;
+    if (sessionId == null ||
+        cursor == null ||
+        !state.hasOlderMessages ||
+        state.isLoadingOlder ||
+        state.isBusy) {
+      return;
+    }
+    final requestId = _historyEpoch;
+    emit(state.copyWith(isLoadingOlder: true));
+    try {
+      final page = await _repository.getSessionMessages(
+        sessionId,
+        before: cursor,
+      );
+      if (requestId != _historyEpoch || state.currentSessionId != sessionId) {
+        return;
+      }
+      final seenIds = state.messages.map((m) => m.id).toSet();
+      final older = page.messages.where((m) => seenIds.add(m.id)).toList();
+      final clearingOlderError =
+          state.status == ChatStatus.error &&
+          _isOlderLoadError(state.errorMessage);
+      emit(
+        state.copyWith(
+          status: clearingOlderError ? ChatStatus.done : state.status,
+          messages: [...older, ...state.messages],
+          hasOlderMessages: page.hasMore,
+          olderCursor: page.nextCursor,
+          clearOlderCursor: page.nextCursor == null,
+          isLoadingOlder: false,
+          clearError: clearingOlderError,
+        ),
+      );
+    } catch (e) {
+      if (requestId != _historyEpoch || state.currentSessionId != sessionId) {
+        return;
+      }
+      if (state.isBusy) {
+        emit(state.copyWith(isLoadingOlder: false));
+        return;
+      }
+      emit(
+        state.copyWith(
+          status: ChatStatus.error,
+          errorMessage: 'Failed to load earlier messages: $e',
+          isLoadingOlder: false,
+        ),
+      );
     }
   }
 
@@ -93,12 +179,19 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) {
     if (state.isBusy) return;
-    emit(state.copyWith(
-      status: ChatStatus.initial,
-      messages: const [],
-      clearCurrentSession: true,
-      clearError: true,
-    ));
+    _historyEpoch++;
+    _pendingSessionId = null;
+    emit(
+      state.copyWith(
+        status: ChatStatus.initial,
+        messages: const [],
+        clearCurrentSession: true,
+        hasOlderMessages: false,
+        clearOlderCursor: true,
+        isLoadingOlder: false,
+        clearError: true,
+      ),
+    );
   }
 
   Future<void> _onSessionDeleted(
@@ -107,21 +200,43 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   ) async {
     try {
       await _repository.deleteSession(event.sessionId);
-      final remaining =
-          state.sessions.where((s) => s.id != event.sessionId).toList();
+      final remaining = state.sessions
+          .where((s) => s.id != event.sessionId)
+          .toList();
       final deletedCurrent = state.currentSessionId == event.sessionId;
-      emit(state.copyWith(
-        sessions: remaining,
-        messages: deletedCurrent ? const [] : state.messages,
-        clearCurrentSession: deletedCurrent,
-        status: deletedCurrent ? ChatStatus.initial : state.status,
-        clearError: true,
-      ));
+      final deletedPending = _pendingSessionId == event.sessionId;
+      if (deletedPending) {
+        _pendingSessionId = null;
+        _historyEpoch++;
+      } else if (deletedCurrent && _pendingSessionId == null) {
+        _historyEpoch++;
+      }
+      final nextStatus = deletedPending
+          ? (deletedCurrent || state.messages.isEmpty
+                ? ChatStatus.initial
+                : ChatStatus.done)
+          : deletedCurrent
+          ? (_pendingSessionId == null ? ChatStatus.initial : state.status)
+          : state.status;
+      emit(
+        state.copyWith(
+          sessions: remaining,
+          messages: deletedCurrent ? const [] : state.messages,
+          clearCurrentSession: deletedCurrent,
+          status: nextStatus,
+          hasOlderMessages: deletedCurrent ? false : state.hasOlderMessages,
+          clearOlderCursor: deletedCurrent,
+          isLoadingOlder: deletedCurrent ? false : state.isLoadingOlder,
+          clearError: true,
+        ),
+      );
     } catch (e) {
-      emit(state.copyWith(
-        status: ChatStatus.error,
-        errorMessage: 'Failed to delete session: $e',
-      ));
+      emit(
+        state.copyWith(
+          status: ChatStatus.error,
+          errorMessage: 'Failed to delete session: $e',
+        ),
+      );
     }
   }
 
@@ -158,11 +273,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _cancelledCurrentTurn = false;
 
     // Emit optimistic user message and streaming assistant placeholder immediately.
-    emit(state.copyWith(
-      status: ChatStatus.loading,
-      messages: [...state.messages, userMessage, placeholderAssistant],
-      clearError: true,
-    ));
+    emit(
+      state.copyWith(
+        status: ChatStatus.loading,
+        messages: [...state.messages, userMessage, placeholderAssistant],
+        clearError: true,
+      ),
+    );
 
     // `abortTrigger` makes the repository abort the HTTP request, which ends the
     // stream with no error. `emit.forEach` then returns and the cancelled state
@@ -220,25 +337,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  void _onBaseUrlUpdated(
-    ChatBaseUrlUpdated event,
-    Emitter<ChatState> emit,
-  ) {
+  void _onBaseUrlUpdated(ChatBaseUrlUpdated event, Emitter<ChatState> emit) {
     _repository.baseUrl = event.baseUrl;
-    emit(state.copyWith(
-      baseUrl: _repository.baseUrl,
-      clearError: true,
-    ));
+    emit(state.copyWith(baseUrl: _repository.baseUrl, clearError: true));
   }
 
-  void _onErrorDismissed(
-    ChatErrorDismissed event,
-    Emitter<ChatState> emit,
-  ) {
-    emit(state.copyWith(
-      status: state.messages.isEmpty ? ChatStatus.initial : ChatStatus.done,
-      clearError: true,
-    ));
+  void _onErrorDismissed(ChatErrorDismissed event, Emitter<ChatState> emit) {
+    emit(
+      state.copyWith(
+        status: state.messages.isEmpty ? ChatStatus.initial : ChatStatus.done,
+        clearError: true,
+      ),
+    );
   }
 
   void _onReasoningEffortChanged(

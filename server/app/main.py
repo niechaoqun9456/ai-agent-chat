@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -20,6 +20,8 @@ from app.llm.client import LLMClient
 from app.llm.deepseek import DeepSeekLLMClient
 from app.storage.sqlite_store import SQLiteSessionStore
 from app.tools.registry import ToolRegistry, build_default_registry
+
+DEFAULT_HISTORY_PAGE_SIZE = 20
 
 
 class CreateSessionRequest(BaseModel):
@@ -111,14 +113,27 @@ def create_app(
         return record.to_dict()
 
     @api.get("/api/sessions/{session_id}/messages")
-    async def get_session_messages(session_id: str) -> dict[str, Any]:
+    async def get_session_messages(
+        session_id: str,
+        before: int | None = Query(default=None, ge=1),
+        limit: int = Query(default=DEFAULT_HISTORY_PAGE_SIZE, ge=1, le=100),
+    ) -> dict[str, Any]:
         session = session_store.get_session(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-        records = session_store.get_messages(session_id)
+        page = session_store.get_messages_page(
+            session_id,
+            before=before,
+            limit=limit,
+        )
         return {
             "session": session.to_dict(),
-            "messages": build_timeline_messages(records),
+            "messages": build_timeline_messages(
+                page.messages,
+                following_user_id=page.following_user_id,
+            ),
+            "has_more": page.has_more,
+            "next_cursor": page.next_cursor,
         }
 
     @api.delete("/api/sessions/{session_id}")

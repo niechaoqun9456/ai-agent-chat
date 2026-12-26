@@ -162,6 +162,168 @@ def test_history_marks_a_cancelled_partial_turn(tmp_path: Path) -> None:
     assert [b["type"] for b in messages[-1]["blocks"]] == ["thinking"]
 
 
+def test_history_pagination_returns_complete_turns_oldest_first(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "paged_history.db")
+    session = store.create_session(title="Long history")
+    from app.llm.client import ToolCall
+
+    for i in range(1, 5):
+        store.append_message(session.id, role="user", content=f"Question {i}")
+        if i % 2 == 0:
+            store.append_message(
+                session.id,
+                role="assistant",
+                content="",
+                tool_calls=(
+                    ToolCall(
+                        id=f"tc_{i}",
+                        name="calculate",
+                        arguments='{"expression":"6*7"}',
+                    ),
+                ),
+            )
+            store.append_message(
+                session.id,
+                role="tool",
+                tool_call_id=f"tc_{i}",
+                name="calculate",
+                content='{"result": 42}',
+            )
+        store.append_message(session.id, role="assistant", content=f"Answer {i}")
+
+    app = create_app(llm_client=FakeLLMClient(script=[]), store=store)
+    client = TestClient(app)
+
+    latest = client.get(f"/api/sessions/{session.id}/messages", params={"limit": 2})
+    assert latest.status_code == 200
+    latest_body = latest.json()
+    assert latest_body["has_more"] is True
+    assert isinstance(latest_body["next_cursor"], int)
+    assert [m["role"] for m in latest_body["messages"]] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert latest_body["messages"][0]["blocks"][0]["content"] == "Question 3"
+    assert latest_body["messages"][1]["blocks"][0]["content"] == "Answer 3"
+    assert latest_body["messages"][2]["blocks"][0]["content"] == "Question 4"
+    turn_four_blocks = latest_body["messages"][3]["blocks"]
+    assert [b["type"] for b in turn_four_blocks] == ["tool_call", "text"]
+    assert turn_four_blocks[0]["name"] == "calculate"
+    assert turn_four_blocks[0]["result"] == '{"result": 42}'
+    assert turn_four_blocks[1]["content"] == "Answer 4"
+
+    older = client.get(
+        f"/api/sessions/{session.id}/messages",
+        params={"limit": 2, "before": latest_body["next_cursor"]},
+    )
+    assert older.status_code == 200
+    older_body = older.json()
+    assert older_body["has_more"] is False
+    assert older_body["next_cursor"] is None
+    assert [m["blocks"][0]["content"] for m in older_body["messages"] if m["role"] == "user"] == [
+        "Question 1",
+        "Question 2",
+    ]
+    assert older_body["messages"][-1]["blocks"][-1]["content"] == "Answer 2"
+    turn_two_tool = older_body["messages"][-1]["blocks"][0]
+    assert turn_two_tool["type"] == "tool_call"
+    assert turn_two_tool["result"] == '{"result": 42}'
+
+
+def test_history_keeps_legacy_assistant_rows_reachable_before_first_user_turn(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteSessionStore(tmp_path / "legacy_mixed.db")
+    session = store.create_session(title="Legacy mixed")
+    store.append_message(session.id, role="assistant", content="Legacy answer")
+    store.append_message(session.id, role="user", content="New question")
+    store.append_message(session.id, role="assistant", content="New answer")
+
+    app = create_app(llm_client=FakeLLMClient(script=[]), store=store)
+    client = TestClient(app)
+
+    latest = client.get(f"/api/sessions/{session.id}/messages", params={"limit": 20})
+    assert latest.status_code == 200
+    latest_body = latest.json()
+    assert latest_body["has_more"] is True
+    assert isinstance(latest_body["next_cursor"], int)
+    assert [m["role"] for m in latest_body["messages"]] == ["user", "assistant"]
+
+    older = client.get(
+        f"/api/sessions/{session.id}/messages",
+        params={"limit": 20, "before": latest_body["next_cursor"]},
+    )
+    assert older.status_code == 200
+    older_body = older.json()
+    assert older_body["has_more"] is False
+    assert older_body["next_cursor"] is None
+    assert [m["role"] for m in older_body["messages"]] == ["assistant"]
+    assert older_body["messages"][0]["blocks"][0]["content"] == "Legacy answer"
+
+
+def test_history_paginates_incomplete_tool_turns_with_unique_boundary_ids(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteSessionStore(tmp_path / "pending_tools_pages.db")
+    session = store.create_session(title="Incomplete tools")
+    from app.llm.client import ToolCall
+
+    for i in (1, 2):
+        store.append_message(session.id, role="user", content=f"Question {i}")
+        store.append_message(
+            session.id,
+            role="assistant",
+            content="",
+            tool_calls=(
+                ToolCall(
+                    id=f"tc_{i}",
+                    name="calculate",
+                    arguments='{"expression":"1+1"}',
+                ),
+            ),
+        )
+        store.append_message(
+            session.id,
+            role="tool",
+            tool_call_id=f"tc_{i}",
+            name="calculate",
+            content='{"result": 2}',
+        )
+    store.append_message(session.id, role="user", content="Question 3")
+    store.append_message(session.id, role="assistant", content="Answer 3")
+
+    app = create_app(llm_client=FakeLLMClient(script=[]), store=store)
+    client = TestClient(app)
+
+    page_one = client.get(
+        f"/api/sessions/{session.id}/messages", params={"limit": 1}
+    ).json()
+    assert page_one["has_more"] is True
+    assert page_one["next_cursor"] == 7
+
+    page_two = client.get(
+        f"/api/sessions/{session.id}/messages",
+        params={"limit": 1, "before": page_one["next_cursor"]},
+    ).json()
+    assert page_two["has_more"] is True
+    assert page_two["next_cursor"] == 4
+    page_two_assistant = page_two["messages"][-1]
+    assert page_two_assistant["id"] == "msg_partial_before_7"
+    assert page_two_assistant["blocks"][0]["type"] == "tool_call"
+
+    page_three = client.get(
+        f"/api/sessions/{session.id}/messages",
+        params={"limit": 1, "before": page_two["next_cursor"]},
+    ).json()
+    assert page_three["has_more"] is False
+    assert page_three["next_cursor"] is None
+    page_three_assistant = page_three["messages"][-1]
+    assert page_three_assistant["id"] == "msg_partial_before_4"
+    assert page_three_assistant["id"] != page_two_assistant["id"]
+
+
 def test_server_starts_without_api_key_and_returns_clear_sse_error(tmp_path: Path) -> None:
     settings = Settings(
         deepseek_api_key=None,

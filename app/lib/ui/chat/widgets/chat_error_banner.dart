@@ -5,11 +5,13 @@ class ChatErrorBanner extends StatelessWidget {
   const ChatErrorBanner({
     required this.message,
     required this.onDismiss,
+    this.onRetry,
     super.key,
   });
 
   final String message;
   final VoidCallback onDismiss;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -53,6 +55,18 @@ class ChatErrorBanner extends StatelessWidget {
                   ),
                 ),
               ),
+              if (onRetry != null)
+                IconButton(
+                  key: const Key('chat_error_retry'),
+                  tooltip: 'Retry',
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    size: 18,
+                    color: palette.danger,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onRetry,
+                ),
               IconButton(
                 tooltip: 'Dismiss',
                 icon: Icon(
