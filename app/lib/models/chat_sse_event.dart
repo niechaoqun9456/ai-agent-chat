@@ -2,8 +2,7 @@ import 'package:ai_chat_app/models/chat_message.dart';
 import 'package:ai_chat_app/models/chat_session.dart';
 import 'package:equatable/equatable.dart';
 
-/// Strongly typed events decoded from the server SSE streams
-/// (both global `/api/events` sync stream and legacy `/api/chat/stream`).
+/// Strongly typed events decoded from the server sync SSE stream (`/api/events`).
 ///
 /// Using a Dart 3 sealed class forces exhaustive `switch` handling whenever
 /// a new server event type is added.

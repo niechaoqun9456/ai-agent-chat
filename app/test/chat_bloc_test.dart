@@ -13,10 +13,14 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mocktail/mocktail.dart';
 
-class MockChatRepository extends Mock implements ChatRepository {}
+import 'support/sync_test_harness.dart';
 
 void main() {
   late MockChatRepository repository;
+
+  setUpAll(() {
+    registerFallbackValue(ReasoningEffort.high);
+  });
 
   setUp(() {
     repository = MockChatRepository();
@@ -24,149 +28,96 @@ void main() {
   });
 
   group('ChatBloc transitions', () {
-    blocTest<ChatBloc, ChatState>(
-      'full stream path: loading -> streaming -> done',
-      build: () {
-        when(
-          () => repository.streamChat(
-            message: 'Beijing weather',
-            sessionId: null,
-            abortTrigger: any(named: 'abortTrigger'),
+    test('full sync path: reconciles IDs and finishes streaming', () async {
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(
+        const [
+          ToolCallSseEvent(
+            id: 'call_1',
+            name: 'get_weather',
+            arguments: '{"city":"Beijing"}',
           ),
-        ).thenAnswer(
-          (_) => Stream<ChatSseEvent>.fromIterable(const [
-            SessionSseEvent(sessionId: 'sess_1'),
-            ToolCallSseEvent(
-              id: 'call_1',
-              name: 'get_weather',
-              arguments: '{"city":"Beijing"}',
-            ),
-            ToolResultSseEvent(
-              id: 'call_1',
-              name: 'get_weather',
-              result: '{"city":"Beijing","temperature":6}',
-              isError: false,
-            ),
-            TokenSseEvent(delta: 'Beijing '),
-            TokenSseEvent(delta: '6°C'),
-            DoneSseEvent(
-              sessionId: 'sess_1',
-              finishReason: 'stop',
-              iterations: 2,
-            ),
-          ]),
-        );
-        return ChatBloc(repository: repository);
-      },
-      act: (bloc) => bloc.add(const ChatMessageSent('Beijing weather')),
-      expect: () => [
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.loading)
-            .having((s) => s.messages.length, 'messages.length', 2)
-            .having((s) => s.messages.last.isStreaming, 'isStreaming', true),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.loading)
-            .having((s) => s.currentSessionId, 'sessionId', 'sess_1'),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having(
-              (s) => s.messages.last.toolCalls.single.status,
-              'tool status',
-              ToolCallStatus.running,
-            ),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having(
-              (s) => s.messages.last.toolCalls.single.status,
-              'tool status',
-              ToolCallStatus.completed,
-            ),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having((s) => s.messages.last.content, 'content', 'Beijing '),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having((s) => s.messages.last.content, 'content', 'Beijing 6°C'),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.done)
-            .having((s) => s.messages.last.content, 'content', 'Beijing 6°C')
-            .having((s) => s.messages.last.isStreaming, 'isStreaming', false),
-      ],
-    );
+          ToolResultSseEvent(
+            id: 'call_1',
+            name: 'get_weather',
+            result: '{"city":"Beijing","temperature":6}',
+            isError: false,
+          ),
+          TokenSseEvent(delta: 'Beijing '),
+          TokenSseEvent(delta: '6°C'),
+          DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 2),
+        ],
+        sessionId: 'sess_1',
+        assistantId: 'assistant_1',
+      );
 
-    blocTest<ChatBloc, ChatState>(
-      'SSE error path removes empty assistant placeholder',
-      build: () {
-        when(
-          () => repository.streamChat(
-            message: 'hello',
-            sessionId: null,
-            abortTrigger: any(named: 'abortTrigger'),
-          ),
-        ).thenAnswer(
-          (_) => Stream<ChatSseEvent>.fromIterable(const [
-            SessionSseEvent(sessionId: 'sess_err'),
-            ErrorSseEvent(
-              code: 'missing_api_key',
-              message: 'DEEPSEEK_API_KEY is not set',
-            ),
-          ]),
-        );
-        return ChatBloc(repository: repository);
-      },
-      act: (bloc) => bloc.add(const ChatMessageSent('hello')),
-      expect: () => [
-        isA<ChatState>().having((s) => s.status, 'status', ChatStatus.loading),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.loading)
-            .having((s) => s.currentSessionId, 'sessionId', 'sess_err'),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.error)
-            .having(
-              (s) => s.errorMessage,
-              'error',
-              'DEEPSEEK_API_KEY is not set',
-            )
-            .having((s) => s.messages.length, 'messages.length', 1),
-      ],
-    );
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatMessageSent('Beijing weather'));
 
-    blocTest<ChatBloc, ChatState>(
-      'mid-stream network error keeps partial reply',
-      build: () {
-        when(
-          () => repository.streamChat(
-            message: 'tell a story',
-            sessionId: null,
-            abortTrigger: any(named: 'abortTrigger'),
-          ),
-        ).thenAnswer((_) async* {
-          yield const TokenSseEvent(delta: 'Once upon a time');
-          throw ChatApiException('network disconnected');
-        });
-        return ChatBloc(repository: repository);
-      },
-      act: (bloc) => bloc.add(const ChatMessageSent('tell a story')),
-      expect: () => [
-        isA<ChatState>().having((s) => s.status, 'status', ChatStatus.loading),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.streaming)
-            .having(
-              (s) => s.messages.last.content,
-              'content',
-              'Once upon a time',
-            ),
-        isA<ChatState>()
-            .having((s) => s.status, 'status', ChatStatus.error)
-            .having((s) => s.errorMessage, 'error', 'network disconnected')
-            .having(
-              (s) => s.messages.last.content,
-              'content',
-              'Once upon a time',
-            )
-            .having((s) => s.messages.last.isStreaming, 'isStreaming', false),
-      ],
-    );
+      await bloc.stream.firstWhere((s) => s.status == ChatStatus.done);
+
+      expect(bloc.state.currentSessionId, 'sess_1');
+      expect(bloc.state.messages.length, 2);
+      expect(bloc.state.messages.first.id, 'msg_user_1');
+      expect(bloc.state.messages.last.id, 'assistant_1');
+      expect(bloc.state.messages.last.content, 'Beijing 6°C');
+      expect(bloc.state.messages.last.isStreaming, isFalse);
+      expect(
+        bloc.state.messages.last.toolCalls.single.status,
+        ToolCallStatus.completed,
+      );
+    });
+
+    test('SSE error path removes empty assistant placeholder', () async {
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const [
+        ErrorSseEvent(
+          code: 'missing_api_key',
+          message: 'DEEPSEEK_API_KEY is not set',
+        ),
+      ], sessionId: 'sess_err');
+
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatMessageSent('hello'));
+
+      await bloc.stream.firstWhere((s) => s.status == ChatStatus.error);
+
+      expect(bloc.state.currentSessionId, 'sess_err');
+      expect(bloc.state.errorMessage, 'DEEPSEEK_API_KEY is not set');
+      expect(bloc.state.messages.length, 1);
+    });
+
+    test('mid-stream SSE error keeps partial reply', () async {
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const [
+        TokenSseEvent(delta: 'Once upon a time'),
+        ErrorSseEvent(
+          code: 'network_disconnected',
+          message: 'network disconnected',
+        ),
+      ], sessionId: 'sess_story');
+
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatMessageSent('tell a story'));
+
+      await bloc.stream.firstWhere((s) => s.status == ChatStatus.error);
+
+      expect(bloc.state.errorMessage, 'network disconnected');
+      expect(bloc.state.messages.last.content, 'Once upon a time');
+      expect(bloc.state.messages.last.isStreaming, isFalse);
+    });
 
     blocTest<ChatBloc, ChatState>(
       'load session history and update API base URL',
@@ -273,8 +224,8 @@ void main() {
       'older load failure does not clobber an active streaming turn',
       () async {
         final olderCompleter = Completer<ChatHistoryPage>();
-        final controller = StreamController<ChatSseEvent>();
-        addTearDown(() => unawaited(controller.close()));
+        final harness = SyncTestHarness(repository);
+        addTearDown(harness.close);
         when(() => repository.getSessionMessages('s_hist')).thenAnswer(
           (_) async => ChatHistoryPage(
             messages: [
@@ -287,17 +238,13 @@ void main() {
         );
         when(() => repository.getSessionMessages('s_hist', before: 30))
             .thenAnswer((_) => olderCompleter.future);
-        when(
-          () => repository.streamChat(
-            message: 'hello',
-            sessionId: 's_hist',
-            abortTrigger: any(named: 'abortTrigger'),
-          ),
-        ).thenAnswer((_) => controller.stream);
+        harness.replyWith(const [], sessionId: 's_hist');
 
         final bloc = ChatBloc(repository: repository);
         addTearDown(bloc.close);
-        bloc.add(const ChatSessionSelected('s_hist'));
+        bloc
+          ..add(const ChatSyncStarted())
+          ..add(const ChatSessionSelected('s_hist'));
         await bloc.stream.firstWhere(
           (s) => s.currentSessionId == 's_hist' && s.status == ChatStatus.done,
         );
@@ -305,8 +252,10 @@ void main() {
         await bloc.stream.firstWhere((s) => s.isLoadingOlder);
 
         bloc.add(const ChatMessageSent('hello'));
-        await bloc.stream.firstWhere((s) => s.status == ChatStatus.loading);
-        controller.add(const TokenSseEvent(delta: 'Partial'));
+        await bloc.stream.firstWhere(
+          (s) => s.status == ChatStatus.loading && s.messages.length == 4,
+        );
+        harness.emit(const TokenSseEvent(delta: 'Partial'));
         await bloc.stream.firstWhere(
           (s) =>
               s.status == ChatStatus.streaming &&
@@ -326,6 +275,8 @@ void main() {
 
     test('older load success does not clear an unrelated send error', () async {
       final olderCompleter = Completer<ChatHistoryPage>();
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
       when(() => repository.getSessionMessages('s_hist')).thenAnswer(
         (_) async => ChatHistoryPage(
           messages: [
@@ -338,19 +289,15 @@ void main() {
       );
       when(() => repository.getSessionMessages('s_hist', before: 30))
           .thenAnswer((_) => olderCompleter.future);
-      when(
-        () => repository.streamChat(
-          message: 'hello',
-          sessionId: 's_hist',
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer(
-        (_) => Stream<ChatSseEvent>.error(ChatApiException('network down')),
-      );
+      harness.replyWith(const [
+        ErrorSseEvent(code: 'send_failed', message: 'network down'),
+      ], sessionId: 's_hist');
 
       final bloc = ChatBloc(repository: repository);
       addTearDown(bloc.close);
-      bloc.add(const ChatSessionSelected('s_hist'));
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatSessionSelected('s_hist'));
       await bloc.stream.firstWhere(
         (s) => s.currentSessionId == 's_hist' && s.status == ChatStatus.done,
       );
@@ -381,7 +328,7 @@ void main() {
         'm2',
         'm3',
         'm4',
-        bloc.state.messages.last.id,
+        'msg_user_1',
       ]);
     });
 
@@ -452,124 +399,100 @@ void main() {
       },
     );
 
-    blocTest<ChatBloc, ChatState>(
-      'interleaved thinking and tool calls preserve block order and finalize active thinking',
-      build: () {
-        when(
-          () => repository.streamChat(
-            message: 'Compare Shanghai and Tokyo',
-            sessionId: null,
-            abortTrigger: any(named: 'abortTrigger'),
+    test('interleaved thinking and tool calls preserve block order and finalize active thinking', () async {
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(
+        const [
+          ThinkingSseEvent(delta: 'Check Shanghai '),
+          ThinkingSseEvent(delta: 'first.'),
+          ToolCallSseEvent(
+            id: 'call_sh',
+            name: 'get_weather',
+            arguments: '{"city":"Shanghai"}',
           ),
-        ).thenAnswer(
-          (_) => Stream<ChatSseEvent>.fromIterable(const [
-            SessionSseEvent(sessionId: 'sess_think'),
-            ThinkingSseEvent(delta: 'Check Shanghai '),
-            ThinkingSseEvent(delta: 'first.'),
-            ToolCallSseEvent(
-              id: 'call_sh',
-              name: 'get_weather',
-              arguments: '{"city":"Shanghai"}',
-            ),
-            ToolResultSseEvent(
-              id: 'call_sh',
-              name: 'get_weather',
-              result: '{"city":"Shanghai","temperature":22}',
-              isError: false,
-            ),
-            ThinkingSseEvent(delta: 'Got 22°C, reply now.'),
-            TokenSseEvent(delta: 'Shanghai is 22°C.'),
-            DoneSseEvent(
-              sessionId: 'sess_think',
-              finishReason: 'stop',
-              iterations: 2,
-            ),
-          ]),
-        );
-        return ChatBloc(repository: repository);
-      },
-      act: (bloc) =>
-          bloc.add(const ChatMessageSent('Compare Shanghai and Tokyo')),
-      verify: (bloc) {
-        final assistant = bloc.state.messages.last;
-        expect(bloc.state.status, ChatStatus.done);
-        expect(assistant.isStreaming, isFalse);
-        expect(assistant.content, 'Shanghai is 22°C.');
-        expect(assistant.blocks.length, 4);
-        expect(
-          assistant.blocks[0],
-          isA<ThinkingBlock>()
-              .having((b) => b.content, 'content', 'Check Shanghai first.')
-              .having((b) => b.isStreaming, 'isStreaming', false)
-              .having((b) => b.durationMs, 'durationMs', isNotNull),
-        );
-        expect(
-          assistant.blocks[1],
-          isA<ToolCallBlock>()
-              .having((b) => b.trace.name, 'name', 'get_weather')
-              .having(
-                (b) => b.trace.status,
-                'status',
-                ToolCallStatus.completed,
-              ),
-        );
-        expect(
-          assistant.blocks[2],
-          isA<ThinkingBlock>()
-              .having((b) => b.content, 'content', 'Got 22°C, reply now.')
-              .having((b) => b.isStreaming, 'isStreaming', false),
-        );
-        expect(
-          assistant.blocks[3],
-          isA<TextBlock>().having(
-            (b) => b.content,
-            'content',
-            'Shanghai is 22°C.',
+          ToolResultSseEvent(
+            id: 'call_sh',
+            name: 'get_weather',
+            result: '{"city":"Shanghai","temperature":22}',
+            isError: false,
           ),
-        );
-      },
-    );
+          ThinkingSseEvent(delta: 'Got 22°C, reply now.'),
+          TokenSseEvent(delta: 'Shanghai is 22°C.'),
+          DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 2),
+        ],
+        sessionId: 'sess_think',
+        assistantId: 'assistant_think',
+      );
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatMessageSent('Compare Shanghai and Tokyo'));
 
-    blocTest<ChatBloc, ChatState>(
-      'updates reasoning effort and forwards it to streamChat',
-      build: () {
-        when(
-          () => repository.streamChat(
-            message: 'hard problem',
-            sessionId: null,
-            reasoningEffort: ReasoningEffort.max,
-            abortTrigger: any(named: 'abortTrigger'),
-          ),
-        ).thenAnswer(
-          (_) => Stream<ChatSseEvent>.fromIterable(const [
-            TokenSseEvent(delta: 'Solved.'),
-            DoneSseEvent(
-              sessionId: 's_max',
-              finishReason: 'stop',
-              iterations: 1,
-            ),
-          ]),
-        );
-        return ChatBloc(repository: repository);
-      },
-      act: (bloc) {
-        bloc
-          ..add(const ChatReasoningEffortChanged(ReasoningEffort.max))
-          ..add(const ChatMessageSent('hard problem'));
-      },
-      verify: (bloc) {
-        expect(bloc.state.reasoningEffort, ReasoningEffort.max);
-        expect(bloc.state.messages.last.content, 'Solved.');
-        verify(
-          () => repository.streamChat(
-            message: 'hard problem',
-            sessionId: null,
-            reasoningEffort: ReasoningEffort.max,
-            abortTrigger: any(named: 'abortTrigger'),
-          ),
-        ).called(1);
-      },
-    );
+      await bloc.stream.firstWhere((s) => s.status == ChatStatus.done);
+
+      final assistant = bloc.state.messages.last;
+      expect(assistant.id, 'assistant_think');
+      expect(assistant.isStreaming, isFalse);
+      expect(assistant.content, 'Shanghai is 22°C.');
+      expect(assistant.blocks.length, 4);
+      expect(
+        assistant.blocks[0],
+        isA<ThinkingBlock>()
+            .having((b) => b.content, 'content', 'Check Shanghai first.')
+            .having((b) => b.isStreaming, 'isStreaming', false)
+            .having((b) => b.durationMs, 'durationMs', isNotNull),
+      );
+      expect(
+        assistant.blocks[1],
+        isA<ToolCallBlock>()
+            .having((b) => b.trace.name, 'name', 'get_weather')
+            .having((b) => b.trace.status, 'status', ToolCallStatus.completed),
+      );
+      expect(
+        assistant.blocks[2],
+        isA<ThinkingBlock>()
+            .having((b) => b.content, 'content', 'Got 22°C, reply now.')
+            .having((b) => b.isStreaming, 'isStreaming', false),
+      );
+      expect(
+        assistant.blocks[3],
+        isA<TextBlock>().having(
+          (b) => b.content,
+          'content',
+          'Shanghai is 22°C.',
+        ),
+      );
+    });
+
+    test('updates reasoning effort and forwards it to sendMessage', () async {
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const [
+        TokenSseEvent(delta: 'Solved.'),
+        DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 1),
+      ], sessionId: 's_max');
+      final bloc = ChatBloc(repository: repository);
+      addTearDown(bloc.close);
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatReasoningEffortChanged(ReasoningEffort.max))
+        ..add(const ChatMessageSent('hard problem'));
+
+      await bloc.stream.firstWhere((s) => s.status == ChatStatus.done);
+
+      expect(bloc.state.reasoningEffort, ReasoningEffort.max);
+      expect(bloc.state.messages.last.content, 'Solved.');
+      verify(
+        () => repository.sendMessage(
+          message: 'hard problem',
+          sessionId: null,
+          reasoningEffort: ReasoningEffort.max,
+          clientMessageId: any(named: 'clientMessageId'),
+        ),
+      ).called(1);
+    });
 
     blocTest<ChatBloc, ChatState>(
       'loads session list',
@@ -825,17 +748,21 @@ void main() {
       },
     );
 
-    test('streamChat sends thinking and reasoning_effort payload per effort choice', () async {
+    test('sendMessage sends thinking and reasoning_effort payload per effort choice', () async {
       final capturedBodies = <Map<String, dynamic>>[];
-      final mockClient = MockClient.streaming((request, bodyStream) async {
-        final rawBody = await bodyStream.bytesToString();
-        capturedBodies.add(jsonDecode(rawBody) as Map<String, dynamic>);
-        const sse =
-            'event: done\ndata: {"session_id":"s1","finish_reason":"stop","iterations":1}\n\n';
-        return http.StreamedResponse(
-          Stream.value(utf8.encode(sse)),
-          200,
-          headers: {'content-type': 'text/event-stream'},
+      final mockClient = MockClient((request) async {
+        capturedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'session_id': 's1',
+              'turn_id': 't1',
+              'user_message_id': 'u1',
+              'assistant_message_id': 'a1',
+            }),
+          ),
+          202,
+          headers: {'content-type': 'application/json; charset=utf-8'},
         );
       });
 
@@ -844,12 +771,14 @@ void main() {
         httpClient: mockClient,
       );
 
-      await repo
-          .streamChat(message: 'quick', reasoningEffort: ReasoningEffort.off)
-          .toList();
-      await repo
-          .streamChat(message: 'deep', reasoningEffort: ReasoningEffort.max)
-          .toList();
+      await repo.sendMessage(
+        message: 'quick',
+        reasoningEffort: ReasoningEffort.off,
+      );
+      await repo.sendMessage(
+        message: 'deep',
+        reasoningEffort: ReasoningEffort.max,
+      );
 
       expect(capturedBodies[0]['thinking'], false);
       expect(capturedBodies[0].containsKey('reasoning_effort'), isFalse);
@@ -857,75 +786,62 @@ void main() {
       expect(capturedBodies[1]['reasoning_effort'], 'max');
     });
 
-    test('ChatGenerationCancelled aborts in-flight stream and preserves partial output', () async {
-      final controller = StreamController<ChatSseEvent>();
-      addTearDown(() => unawaited(controller.close()));
-      var abortFired = false;
-
-      when(
-        () => repository.streamChat(
-          message: 'long answer',
-          sessionId: null,
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer((invocation) {
-        final trigger =
-            invocation.namedArguments[#abortTrigger] as Future<void>?;
-        // Mirror HttpChatRepository: aborting closes the response stream.
-        trigger?.whenComplete(() {
-          abortFired = true;
-          unawaited(controller.close());
-        });
-        return controller.stream;
-      });
+    test('ChatGenerationCancelled cancels the server turn and preserves partial output', () async {
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const [], sessionId: 's_cancel');
+      harness.cancelYields();
 
       final bloc = ChatBloc(repository: repository);
       addTearDown(bloc.close);
+      bloc
+        ..add(const ChatSyncStarted())
+        ..add(const ChatMessageSent('long answer'));
+      await bloc.stream.firstWhere(
+        (s) => s.messages.last.id == 'assistant_turn_1',
+      );
 
-      bloc.add(const ChatMessageSent('long answer'));
-      await Future<void>.delayed(Duration.zero);
-
-      controller.add(
+      harness.emit(
         const ToolCallSseEvent(
           id: 'tc_run',
           name: 'get_weather',
           arguments: '{"city":"Beijing"}',
         ),
       );
-      controller.add(const TokenSseEvent(delta: 'Partial answer'));
-      await Future<void>.delayed(Duration.zero);
-      expect(bloc.state.status, ChatStatus.streaming);
+      await bloc.stream.firstWhere((s) => s.messages.last.toolCalls.isNotEmpty);
+      harness.emit(const TokenSseEvent(delta: 'Partial answer'));
+      await bloc.stream.firstWhere(
+        (s) =>
+            s.status == ChatStatus.streaming &&
+            s.messages.last.content == 'Partial answer',
+      );
 
       bloc.add(const ChatGenerationCancelled());
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await bloc.stream.firstWhere((s) => s.messages.last.isCancelled);
 
-      expect(abortFired, isTrue);
+      verify(() => repository.cancelSessionTurn('s_cancel')).called(1);
       expect(bloc.state.status, ChatStatus.done);
       expect(bloc.state.errorMessage, isNull);
       final assistant = bloc.state.messages.last;
       expect(assistant.isStreaming, isFalse);
-      expect(assistant.isCancelled, isTrue);
       expect(assistant.content, 'Partial answer');
       expect(assistant.toolCalls.single.status, ToolCallStatus.failed);
       expect(assistant.toolCalls.single.result, 'Cancelled');
     });
 
-    test(
-      'HttpChatRepository swallows RequestAbortedException on user cancel',
-      () async {
-        final mockClient = MockClient.streaming((request, bodyStream) async {
-          throw http.RequestAbortedException(request.url);
-        });
-        final repo = HttpChatRepository(
-          baseUrl: 'http://127.0.0.1:8000',
-          httpClient: mockClient,
-        );
-        final abort = Completer<void>()..complete();
-        final events = await repo
-            .streamChat(message: 'abort me', abortTrigger: abort.future)
-            .toList();
-        expect(events, isEmpty);
-      },
-    );
+    test('HttpChatRepository swallows RequestAbortedException on sync stream abort', () async {
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        throw http.RequestAbortedException(request.url);
+      });
+      final repo = HttpChatRepository(
+        baseUrl: 'http://127.0.0.1:8000',
+        httpClient: mockClient,
+      );
+      final abort = Completer<void>()..complete();
+      final events = await repo
+          .subscribeEvents(abortTrigger: abort.future)
+          .toList();
+      expect(events, isEmpty);
+    });
   });
 }

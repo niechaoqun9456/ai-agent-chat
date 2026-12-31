@@ -13,7 +13,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent.events import AgentEvent
 from app.agent.loop import AgentLoop
 from app.agent.timeline import build_timeline_messages
 from app.config import Settings
@@ -323,38 +322,6 @@ def create_app(
             event_generator(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
-
-    @api.post("/api/chat/stream")
-    async def chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
-        async def event_generator() -> AsyncIterator[str]:
-            event: AgentEvent
-            try:
-                async for event in coordinator.stream_legacy_turn(
-                    user_message=body.message,
-                    session_id=body.session_id,
-                    thinking_enabled=body.thinking,
-                    reasoning_effort=body.reasoning_effort,
-                    is_disconnected=request.is_disconnected,
-                ):
-                    yield format_sse(event.event_type, event.to_payload())
-            except SessionBusyError as exc:
-                yield format_sse(
-                    "error",
-                    {"code": "session_busy", "message": str(exc)},
-                )
-            except asyncio.CancelledError:
-                return
-
-        return StreamingResponse(
-            event_generator(),
-            media_type="text/event-stream",
-            headers={
-                # Disable proxy buffering so SSE frames stream immediately to clients.
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",

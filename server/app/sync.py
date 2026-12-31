@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 import uuid
@@ -439,83 +438,6 @@ class TurnCoordinator:
             refreshed = self._store.get_session(active.session_id)
             if refreshed is not None:
                 self.notify_session_updated(refreshed.to_dict())
-
-    async def stream_legacy_turn(
-        self,
-        *,
-        user_message: str,
-        session_id: str | None = None,
-        thinking_enabled: bool | None = None,
-        reasoning_effort: str | None = None,
-        is_disconnected: Any = None,
-    ) -> AsyncIterator[AgentEvent]:
-        """Bridge legacy `POST /api/chat/stream` callers through the same coordinator.
-
-        Other connected devices see the turn in real time over `GET /api/events`,
-        while the legacy caller still receives the original SSE event stream.
-        """
-        queue = self._broker.subscribe()
-        try:
-            started = await self.start_turn(
-                user_message=user_message,
-                session_id=session_id,
-                thinking_enabled=thinking_enabled,
-                reasoning_effort=reasoning_effort,
-            )
-            yield SessionEvent(session_id=started.session_id)
-
-            while True:
-                if is_disconnected is not None and await is_disconnected():
-                    self.cancel_session_turn(started.session_id)
-                    return
-                try:
-                    sync_event = await asyncio.wait_for(queue.get(), timeout=0.2)
-                except asyncio.TimeoutError:
-                    if started.session_id not in self._active_turns and queue.empty():
-                        return
-                    continue
-
-                if sync_event is None:
-                    return
-                payload = sync_event.payload
-                if payload.get("turn_id") != started.turn_id:
-                    continue
-
-                etype = sync_event.event_type
-                if etype == "thinking":
-                    yield ThinkingEvent(delta=str(payload.get("delta", "")))
-                elif etype == "token":
-                    yield TokenEvent(delta=str(payload.get("delta", "")))
-                elif etype == "tool_call":
-                    yield ToolCallEvent(
-                        id=str(payload.get("id", "")),
-                        name=str(payload.get("name", "")),
-                        arguments=str(payload.get("arguments", "{}")),
-                    )
-                elif etype == "tool_result":
-                    yield ToolResultEvent(
-                        id=str(payload.get("id", "")),
-                        name=str(payload.get("name", "")),
-                        result=str(payload.get("result", "")),
-                        is_error=bool(payload.get("is_error", False)),
-                    )
-                elif etype == "done":
-                    yield DoneEvent(
-                        session_id=started.session_id,
-                        finish_reason=str(payload.get("finish_reason", "stop")),
-                        iterations=int(payload.get("iterations", 1)),
-                    )
-                    return
-                elif etype == "error":
-                    yield ErrorEvent(
-                        code=str(payload.get("code", "server_error")),
-                        message=str(payload.get("message", "Unknown error")),
-                    )
-                    return
-                elif etype == "cancelled":
-                    return
-        finally:
-            self._broker.unsubscribe(queue)
 
     async def shutdown(self) -> None:
         """Cancel and await any running background turns during app shutdown."""

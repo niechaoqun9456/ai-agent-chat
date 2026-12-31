@@ -306,33 +306,6 @@ class ChatStreamReducer {
     );
   }
 
-  /// Finalizes a stream that closed cleanly without emitting a terminal `done` or `error` frame.
-  ChatState finalizeIncompleteStream({
-    required ChatState current,
-    required String assistantId,
-  }) {
-    final active =
-        current.messages.where((m) => m.id == assistantId).firstOrNull;
-    if (active != null && active.hasOutput) {
-      return current.copyWith(
-        status: ChatStatus.done,
-        messages: _updateAssistant(
-          current.messages,
-          assistantId,
-          (msg) => msg.copyWith(
-            blocks: _finalizeThinkingBlocks(msg.blocks),
-            isStreaming: false,
-          ),
-        ),
-      );
-    }
-    return toErrorState(
-      current: current,
-      assistantId: assistantId,
-      message: 'Connection closed before the reply completed.',
-    );
-  }
-
   List<MessageBlock> _appendThinking(List<MessageBlock> blocks, String delta) {
     final nextBlocks = List<MessageBlock>.from(blocks);
     if (nextBlocks.isNotEmpty &&

@@ -199,7 +199,12 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     if (previous.messages.last != current.messages.last) {
-      if (_showScrollToBottom) {
+      // Optimistic ID reconciliation keeps the loading state, so it is still
+      // part of starting a new turn rather than content growth while reading.
+      final isStartingTurn =
+          previous.status == ChatStatus.loading &&
+          current.status == ChatStatus.loading;
+      if (_showScrollToBottom && !isStartingTurn) {
         _preserveReadingPosition();
       } else {
         _scrollToBottom();

@@ -14,10 +14,14 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
-class MockChatRepository extends Mock implements ChatRepository {}
+import 'support/sync_test_harness.dart';
 
 void main() {
   late MockChatRepository repository;
+
+  setUpAll(() {
+    registerFallbackValue(ReasoningEffort.high);
+  });
 
   setUp(() {
     repository = MockChatRepository();
@@ -28,19 +32,16 @@ void main() {
   testWidgets('streams tool calls, typewriter tokens, and done state', (
     tester,
   ) async {
-    final controller = StreamController<ChatSseEvent>();
-    addTearDown(() => unawaited(controller.close()));
-
-    when(
-      () => repository.streamChat(
-        message: "What's the weather in Beijing?",
-        sessionId: any(named: 'sessionId'),
-        abortTrigger: any(named: 'abortTrigger'),
-      ),
-    ).thenAnswer((_) => controller.stream);
+    final harness = SyncTestHarness(repository);
+    addTearDown(harness.close);
+    harness.replyWith(const []);
 
     await tester.pumpWidget(
-      AiChatApp(repository: repository, loadInitialSessions: false),
+      AiChatApp(
+        repository: repository,
+        loadInitialSessions: false,
+        enableSync: true,
+      ),
     );
 
     await tester.enterText(
@@ -53,7 +54,7 @@ void main() {
     expect(find.text("What's the weather in Beijing?"), findsOneWidget);
     expect(find.text('Thinking…'), findsOneWidget);
 
-    controller.add(
+    harness.emit(
       const ToolCallSseEvent(
         id: 'tc_1',
         name: 'get_weather',
@@ -63,7 +64,7 @@ void main() {
     await tester.pump();
     expect(find.text('Calling get_weather…'), findsOneWidget);
 
-    controller.add(
+    harness.emit(
       const ToolResultSseEvent(
         id: 'tc_1',
         name: 'get_weather',
@@ -74,18 +75,17 @@ void main() {
     await tester.pump();
     expect(find.text('Called get_weather'), findsOneWidget);
 
-    controller.add(const TokenSseEvent(delta: 'Beijing is currently '));
+    harness.emit(const TokenSseEvent(delta: 'Beijing is currently '));
     await tester.pump();
     expect(find.text('Beijing is currently ▍'), findsOneWidget);
 
-    controller.add(const TokenSseEvent(delta: '6°C and clear.'));
+    harness.emit(const TokenSseEvent(delta: '6°C and clear.'));
     await tester.pump();
     expect(find.text('Beijing is currently 6°C and clear.▍'), findsOneWidget);
 
-    controller.add(
-      const DoneSseEvent(sessionId: 's1', finishReason: 'stop', iterations: 2),
+    harness.emit(
+      const DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 2),
     );
-    unawaited(controller.close());
     await tester.pump();
     expect(find.text('Beijing is currently 6°C and clear.'), findsOneWidget);
   });
@@ -97,7 +97,8 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final controller = StreamController<ChatSseEvent>();
+    final harness = SyncTestHarness(repository);
+    addTearDown(harness.close);
 
     when(() => repository.getSessionMessages('long_session')).thenAnswer(
       (_) async => ChatHistoryPage(
@@ -118,18 +119,12 @@ void main() {
         hasMore: false,
       ),
     );
-    when(
-      () => repository.streamChat(
-        message: 'Latest question',
-        sessionId: 'long_session',
-        abortTrigger: any(named: 'abortTrigger'),
-      ),
-    ).thenAnswer((_) => controller.stream);
+    harness.replyWith(const [], sessionId: 'long_session');
 
     final bloc = ChatBloc(repository: repository)
+      ..add(const ChatSyncStarted())
       ..add(const ChatSessionSelected('long_session'));
     addTearDown(bloc.close);
-    addTearDown(() => unawaited(controller.close()));
 
     await tester.pumpWidget(
       MaterialApp(
@@ -164,7 +159,7 @@ void main() {
 
     expect(scrollController.offset, closeTo(0, 1.0));
 
-    controller.add(
+    harness.emit(
       const TokenSseEvent(
         delta:
             'Long streaming reply to keep the list pinned at the bottom.\n'
@@ -172,14 +167,9 @@ void main() {
             'Line three',
       ),
     );
-    controller.add(
-      const DoneSseEvent(
-        sessionId: 'long_session',
-        finishReason: 'stop',
-        iterations: 1,
-      ),
+    harness.emit(
+      const DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 1),
     );
-    unawaited(controller.close());
     await tester.pumpAndSettle();
 
     expect(scrollController.offset, closeTo(0, 1.0));
@@ -405,7 +395,8 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      final controller = StreamController<ChatSseEvent>();
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
       when(() => repository.getSessionMessages('stream_anchor')).thenAnswer(
         (_) async => ChatHistoryPage(
           messages: List<ChatMessage>.generate(
@@ -425,15 +416,10 @@ void main() {
           hasMore: false,
         ),
       );
-      when(
-        () => repository.streamChat(
-          message: 'stream test',
-          sessionId: 'stream_anchor',
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer((_) => controller.stream);
+      harness.replyWith(const [], sessionId: 'stream_anchor');
 
-      final bloc = ChatBloc(repository: repository);
+      final bloc = ChatBloc(repository: repository)
+        ..add(const ChatSyncStarted());
       addTearDown(bloc.close);
       await tester.pumpWidget(
         MaterialApp(
@@ -476,7 +462,7 @@ void main() {
       final anchorTopBefore = tester.getTopLeft(anchorFinder).dy;
       final offsetBefore = scrollController.offset;
 
-      controller.add(
+      harness.emit(
         const TokenSseEvent(
           delta:
               'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8',
@@ -488,7 +474,6 @@ void main() {
 
       expect(scrollController.offset, greaterThan(offsetBefore));
       expect(tester.getTopLeft(anchorFinder).dy, closeTo(anchorTopBefore, 2.0));
-      unawaited(controller.close());
       await tester.pump();
     },
   );
@@ -594,19 +579,13 @@ void main() {
             hasMore: false,
           );
         });
-    when(
-      () => repository.streamChat(
-        message: 'trigger send error',
-        sessionId: 'error_session',
-        abortTrigger: any(named: 'abortTrigger'),
-      ),
-    ).thenAnswer(
-      (_) => Stream<ChatSseEvent>.fromIterable(const [
-        ErrorSseEvent(code: 'send_failed', message: 'send boom'),
-      ]),
-    );
+    final harness = SyncTestHarness(repository);
+    addTearDown(harness.close);
+    harness.replyWith(const [
+      ErrorSseEvent(code: 'send_failed', message: 'send boom'),
+    ], sessionId: 'error_session');
 
-    final bloc = ChatBloc(repository: repository);
+    final bloc = ChatBloc(repository: repository)..add(const ChatSyncStarted());
     addTearDown(bloc.close);
     await tester.pumpWidget(
       MaterialApp(
@@ -639,23 +618,21 @@ void main() {
   });
 
   testWidgets('shows dismissible error banner on SSE error', (tester) async {
-    when(
-      () => repository.streamChat(
-        message: 'trigger error',
-        sessionId: any(named: 'sessionId'),
-        abortTrigger: any(named: 'abortTrigger'),
+    final harness = SyncTestHarness(repository);
+    addTearDown(harness.close);
+    harness.replyWith(const [
+      ErrorSseEvent(
+        code: 'missing_api_key',
+        message: 'DEEPSEEK_API_KEY is not set',
       ),
-    ).thenAnswer(
-      (_) => Stream<ChatSseEvent>.fromIterable(const [
-        ErrorSseEvent(
-          code: 'missing_api_key',
-          message: 'DEEPSEEK_API_KEY is not set',
-        ),
-      ]),
-    );
+    ]);
 
     await tester.pumpWidget(
-      AiChatApp(repository: repository, loadInitialSessions: false),
+      AiChatApp(
+        repository: repository,
+        loadInitialSessions: false,
+        enableSync: true,
+      ),
     );
 
     await tester.enterText(
@@ -714,33 +691,30 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    when(
-      () => repository.streamChat(
-        message: "What's the weather in Beijing today?",
-        sessionId: any(named: 'sessionId'),
-        abortTrigger: any(named: 'abortTrigger'),
+    final harness = SyncTestHarness(repository);
+    addTearDown(harness.close);
+    harness.replyWith(const [
+      ToolCallSseEvent(
+        id: 'tc_wide',
+        name: 'get_weather',
+        arguments: '{"city":"Beijing"}',
       ),
-    ).thenAnswer(
-      (_) => Stream<ChatSseEvent>.fromIterable(const [
-        SessionSseEvent(sessionId: 's_wide'),
-        ToolCallSseEvent(
-          id: 'tc_wide',
-          name: 'get_weather',
-          arguments: '{"city":"Beijing"}',
-        ),
-        ToolResultSseEvent(
-          id: 'tc_wide',
-          name: 'get_weather',
-          result: '{"city":"Beijing","temperature":6,"condition":"Clear"}',
-          isError: false,
-        ),
-        TokenSseEvent(delta: 'Beijing is currently **6°C**, clear.'),
-        DoneSseEvent(sessionId: 's_wide', finishReason: 'stop', iterations: 2),
-      ]),
-    );
+      ToolResultSseEvent(
+        id: 'tc_wide',
+        name: 'get_weather',
+        result: '{"city":"Beijing","temperature":6,"condition":"Clear"}',
+        isError: false,
+      ),
+      TokenSseEvent(delta: 'Beijing is currently **6°C**, clear.'),
+      DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 2),
+    ]);
 
     await tester.pumpWidget(
-      AiChatApp(repository: repository, loadInitialSessions: false),
+      AiChatApp(
+        repository: repository,
+        loadInitialSessions: false,
+        enableSync: true,
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -761,19 +735,16 @@ void main() {
   testWidgets('markdown streaming: code fence, list, quote, table', (
     tester,
   ) async {
-    final controller = StreamController<ChatSseEvent>();
-    addTearDown(() => unawaited(controller.close()));
-
-    when(
-      () => repository.streamChat(
-        message: 'Show a temperature conversion example',
-        sessionId: any(named: 'sessionId'),
-        abortTrigger: any(named: 'abortTrigger'),
-      ),
-    ).thenAnswer((_) => controller.stream);
+    final harness = SyncTestHarness(repository);
+    addTearDown(harness.close);
+    harness.replyWith(const []);
 
     await tester.pumpWidget(
-      AiChatApp(repository: repository, loadInitialSessions: false),
+      AiChatApp(
+        repository: repository,
+        loadInitialSessions: false,
+        enableSync: true,
+      ),
     );
 
     await tester.enterText(
@@ -783,7 +754,7 @@ void main() {
     await tester.tap(find.byKey(const Key('chat_send_button')));
     await tester.pump();
 
-    controller.add(
+    harness.emit(
       const TokenSseEvent(
         delta: '## Temperature conversion\n\n```python\ndef c_to_f(c):\n    return c * 9 / 5 + 32',
       ),
@@ -795,7 +766,7 @@ void main() {
     expect(find.textContaining('def c_to_f'), findsOneWidget);
     expect(find.textContaining('9 / 5 + 32'), findsOneWidget);
 
-    controller.add(
+    harness.emit(
       const TokenSseEvent(
         delta:
             '\n```\n\n'
@@ -809,14 +780,9 @@ void main() {
             '| Shanghai | 57.2°F |',
       ),
     );
-    controller.add(
-      const DoneSseEvent(
-        sessionId: 's_md',
-        finishReason: 'stop',
-        iterations: 1,
-      ),
+    harness.emit(
+      const DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 1),
     );
-    unawaited(controller.close());
     await tester.pumpAndSettle();
 
     expect(find.text('python'), findsOneWidget);
@@ -832,19 +798,16 @@ void main() {
   testWidgets(
     'interleaved thinking timeline auto-expands, auto-collapses, and toggles',
     (tester) async {
-      final controller = StreamController<ChatSseEvent>();
-      addTearDown(() => unawaited(controller.close()));
-
-      when(
-        () => repository.streamChat(
-          message: 'Shanghai vs Tokyo temp diff?',
-          sessionId: any(named: 'sessionId'),
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer((_) => controller.stream);
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const []);
 
       await tester.pumpWidget(
-        AiChatApp(repository: repository, loadInitialSessions: false),
+        AiChatApp(
+          repository: repository,
+          loadInitialSessions: false,
+          enableSync: true,
+        ),
       );
 
       await tester.enterText(
@@ -855,14 +818,14 @@ void main() {
       await tester.pump();
 
       // Step 1: First thinking block streams and is expanded by default
-      controller.add(
+      harness.emit(
         const ThinkingSseEvent(delta: 'Query Shanghai and Tokyo first.'),
       );
       await tester.pump();
       expect(find.text('Query Shanghai and Tokyo first.▍'), findsOneWidget);
 
       // Step 2: Tool call starts -> first thinking block stops streaming and auto-collapses
-      controller.add(
+      harness.emit(
         const ToolCallSseEvent(
           id: 'tc_sh',
           name: 'get_weather',
@@ -873,7 +836,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Calling get_weather…'), findsOneWidget);
 
-      controller.add(
+      harness.emit(
         const ToolResultSseEvent(
           id: 'tc_sh',
           name: 'get_weather',
@@ -887,7 +850,7 @@ void main() {
 
       // Step 3: Second thinking block streams interleaved after tool result.
       // Scoped BlocSelector rebuilds settle on the following frame.
-      controller.add(
+      harness.emit(
         const ThinkingSseEvent(delta: 'Compute Fahrenheit delta without +32.'),
       );
       await tester.pump();
@@ -898,17 +861,12 @@ void main() {
       );
 
       // Step 4: Final answer arrives -> second thinking block collapses, answer shows below divider
-      controller.add(
+      harness.emit(
         const TokenSseEvent(delta: 'The temperature gap is 6°C (10.8°F).'),
       );
-      controller.add(
-        const DoneSseEvent(
-          sessionId: 's_tl',
-          finishReason: 'stop',
-          iterations: 2,
-        ),
+      harness.emit(
+        const DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 2),
       );
-      unawaited(controller.close());
       await tester.pumpAndSettle();
 
       expect(find.text('The temperature gap is 6°C (10.8°F).'), findsOneWidget);
@@ -924,22 +882,19 @@ void main() {
   testWidgets(
     'composer reasoning effort pill switches effort and sends selected level',
     (tester) async {
-      when(
-        () => repository.streamChat(
-          message: 'Quick ping',
-          sessionId: any(named: 'sessionId'),
-          reasoningEffort: ReasoningEffort.off,
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer(
-        (_) => Stream<ChatSseEvent>.fromIterable(const [
-          TokenSseEvent(delta: 'Pong!'),
-          DoneSseEvent(sessionId: 's_off', finishReason: 'stop', iterations: 1),
-        ]),
-      );
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const [
+        TokenSseEvent(delta: 'Pong!'),
+        DoneSseEvent(sessionId: '', finishReason: 'stop', iterations: 1),
+      ], sessionId: 's_off');
 
       await tester.pumpWidget(
-        AiChatApp(repository: repository, loadInitialSessions: false),
+        AiChatApp(
+          repository: repository,
+          loadInitialSessions: false,
+          enableSync: true,
+        ),
       );
       await tester.pumpAndSettle();
 
@@ -973,11 +928,11 @@ void main() {
 
       expect(find.text('Pong!'), findsOneWidget);
       verify(
-        () => repository.streamChat(
+        () => repository.sendMessage(
           message: 'Quick ping',
           sessionId: null,
           reasoningEffort: ReasoningEffort.off,
-          abortTrigger: any(named: 'abortTrigger'),
+          clientMessageId: any(named: 'clientMessageId'),
         ),
       ).called(1);
     },
@@ -990,19 +945,16 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      final controller = StreamController<ChatSseEvent>();
-      addTearDown(() => unawaited(controller.close()));
-
-      when(
-        () => repository.streamChat(
-          message: 'Explain SSE',
-          sessionId: any(named: 'sessionId'),
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer((_) => controller.stream);
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const []);
 
       await tester.pumpWidget(
-        AiChatApp(repository: repository, loadInitialSessions: false),
+        AiChatApp(
+          repository: repository,
+          loadInitialSessions: false,
+          enableSync: true,
+        ),
       );
       await tester.pumpAndSettle();
 
@@ -1020,7 +972,7 @@ void main() {
         find.byType(MessageBubble).last,
       );
 
-      controller.add(const TokenSseEvent(delta: 'Server-Sent '));
+      harness.emit(const TokenSseEvent(delta: 'Server-Sent '));
       await tester.pump();
       await tester.pump();
 
@@ -1042,29 +994,17 @@ void main() {
   testWidgets(
     'stop button cancels streaming and preserves partial text without error banner',
     (tester) async {
-      final controller = StreamController<ChatSseEvent>();
-      addTearDown(() => unawaited(controller.close()));
-      var aborted = false;
-
-      when(
-        () => repository.streamChat(
-          message: 'Write a long essay',
-          sessionId: any(named: 'sessionId'),
-          abortTrigger: any(named: 'abortTrigger'),
-        ),
-      ).thenAnswer((invocation) {
-        final trigger =
-            invocation.namedArguments[#abortTrigger] as Future<void>?;
-        // Mirror HttpChatRepository: aborting closes the response stream.
-        trigger?.whenComplete(() {
-          aborted = true;
-          unawaited(controller.close());
-        });
-        return controller.stream;
-      });
+      final harness = SyncTestHarness(repository);
+      addTearDown(harness.close);
+      harness.replyWith(const []);
+      harness.cancelYields();
 
       await tester.pumpWidget(
-        AiChatApp(repository: repository, loadInitialSessions: false),
+        AiChatApp(
+          repository: repository,
+          loadInitialSessions: false,
+          enableSync: true,
+        ),
       );
 
       await tester.enterText(
@@ -1077,14 +1017,14 @@ void main() {
       expect(find.byKey(const Key('chat_stop_button')), findsOneWidget);
       expect(find.byKey(const Key('chat_send_button')), findsNothing);
 
-      controller.add(const TokenSseEvent(delta: 'First paragraph'));
+      harness.emit(const TokenSseEvent(delta: 'First paragraph'));
       await tester.pump();
       expect(find.text('First paragraph▍'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('chat_stop_button')));
       await tester.pumpAndSettle();
 
-      expect(aborted, isTrue);
+      verify(() => repository.cancelSessionTurn(any())).called(1);
       expect(find.text('First paragraph'), findsOneWidget);
       expect(find.byKey(const Key('chat_cancelled_badge')), findsOneWidget);
       expect(find.text('Stopped'), findsOneWidget);

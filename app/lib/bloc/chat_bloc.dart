@@ -58,25 +58,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Timer? _reconnectTimer;
   bool _syncActive = false;
 
-  /// Legacy single-request stream cancellation support (fallback if sync is off).
-  Completer<void>? _legacyAbortCompleter;
-  bool _cancelledLegacyTurn = false;
-
   bool _isOlderLoadError(String? message) =>
       message != null && message.startsWith('Failed to load earlier messages:');
 
   @override
   Future<void> close() async {
     _stopSync();
-    _triggerLegacyAbort();
     await super.close();
-  }
-
-  void _triggerLegacyAbort() {
-    final completer = _legacyAbortCompleter;
-    if (completer != null && !completer.isCompleted) {
-      completer.complete();
-    }
   }
 
   void _stopSync() {
@@ -355,8 +343,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) async {
     // Allow switching sessions freely when multi-device sync is active (the
-    // background turn keeps running on the server). In legacy mode, keep the
-    // existing guard while an HTTP stream is still attached.
+    // background turn keeps running on the server).
     if (state.isBusy && !_syncActive) return;
 
     final requestId = ++_historyEpoch;
@@ -529,26 +516,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) async {
     if (!state.isBusy) return;
-
-    if (_syncActive) {
-      final sessionId = state.currentSessionId;
-      if (sessionId == null) return;
-      try {
-        await _repository.cancelSessionTurn(sessionId);
-      } catch (e) {
-        emit(
-          state.copyWith(
-            status: ChatStatus.error,
-            errorMessage: 'Failed to stop generation: $e',
-          ),
-        );
-      }
-      return;
+    final sessionId = state.currentSessionId;
+    if (sessionId == null) return;
+    try {
+      await _repository.cancelSessionTurn(sessionId);
+    } catch (e) {
+      emit(
+        state.copyWith(
+          status: ChatStatus.error,
+          errorMessage: 'Failed to stop generation: $e',
+        ),
+      );
     }
-
-    if (_legacyAbortCompleter == null) return;
-    _cancelledLegacyTurn = true;
-    _triggerLegacyAbort();
   }
 
   Future<void> _onMessageSent(
@@ -560,12 +539,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       return;
     }
 
-    if (_syncActive) {
-      await _sendViaSync(trimmed, emit);
-      return;
-    }
-
-    await _sendViaLegacyStream(trimmed, emit);
+    await _sendViaSync(trimmed, emit);
   }
 
   Future<void> _sendViaSync(
@@ -641,84 +615,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           current: state,
           assistantId: targetAssistant,
           message: e.toString(),
-        ),
-      );
-    }
-  }
-
-  Future<void> _sendViaLegacyStream(
-    String trimmed,
-    Emitter<ChatState> emit,
-  ) async {
-    final userMessage = ChatMessage.user(
-      id: 'user_${++_messageSeq}',
-      content: trimmed,
-    );
-    final assistantId = 'assistant_${++_messageSeq}';
-    final placeholderAssistant = ChatMessage.assistant(
-      id: assistantId,
-      isStreaming: true,
-    );
-
-    final abortCompleter = Completer<void>();
-    _legacyAbortCompleter = abortCompleter;
-    _cancelledLegacyTurn = false;
-
-    emit(
-      state.copyWith(
-        status: ChatStatus.loading,
-        messages: [...state.messages, userMessage, placeholderAssistant],
-        clearError: true,
-      ),
-    );
-
-    final stream = _repository.streamChat(
-      message: trimmed,
-      sessionId: state.currentSessionId,
-      reasoningEffort: state.reasoningEffort,
-      abortTrigger: abortCompleter.future,
-    );
-
-    try {
-      await emit.forEach<ChatSseEvent>(
-        stream,
-        onData: (sseEvent) {
-          if (_cancelledLegacyTurn) return state;
-          return _streamReducer.applyEvent(
-            current: state,
-            assistantId: assistantId,
-            userPreview: trimmed,
-            sseEvent: sseEvent,
-          );
-        },
-        onError: (error, _) => _streamReducer.toErrorState(
-          current: state,
-          assistantId: assistantId,
-          message: error.toString(),
-        ),
-      );
-    } finally {
-      if (identical(_legacyAbortCompleter, abortCompleter)) {
-        _legacyAbortCompleter = null;
-      }
-    }
-
-    if (_cancelledLegacyTurn) {
-      _cancelledLegacyTurn = false;
-      emit(
-        _streamReducer.finalizeCancelledStream(
-          current: state,
-          assistantId: assistantId,
-        ),
-      );
-      return;
-    }
-
-    if (state.isBusy) {
-      emit(
-        _streamReducer.finalizeIncompleteStream(
-          current: state,
-          assistantId: assistantId,
         ),
       );
     }

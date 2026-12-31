@@ -114,14 +114,6 @@ abstract class ChatRepository {
     int? sinceSeq,
     Future<void>? abortTrigger,
   });
-
-  /// Legacy single-request SSE chat stream (`POST /api/chat/stream`).
-  Stream<ChatSseEvent> streamChat({
-    required String message,
-    String? sessionId,
-    ReasoningEffort reasoningEffort = ReasoningEffort.high,
-    Future<void>? abortTrigger,
-  });
 }
 
 class ChatApiException implements Exception {
@@ -351,54 +343,5 @@ class HttpChatRepository implements ChatRepository {
     }
   }
 
-  @override
-  Stream<ChatSseEvent> streamChat({
-    required String message,
-    String? sessionId,
-    ReasoningEffort reasoningEffort = ReasoningEffort.high,
-    Future<void>? abortTrigger,
-  }) async* {
-    // Use AbortableRequest + client.send() so SSE frames stream incrementally
-    // and user-initiated cancellation aborts the underlying HTTP connection.
-    final request =
-        http.AbortableRequest(
-            'POST',
-            _uri('/api/chat/stream'),
-            abortTrigger: abortTrigger,
-          )
-          ..headers['Content-Type'] = 'application/json'
-          ..headers['Accept'] = 'text/event-stream'
-          ..body = jsonEncode({
-            'message': message,
-            'session_id': ?sessionId,
-            'thinking': reasoningEffort.thinkingEnabled,
-            if (reasoningEffort.apiValue != null)
-              'reasoning_effort': reasoningEffort.apiValue,
-          });
 
-    final http.StreamedResponse response;
-    try {
-      response = await _httpClient.send(request);
-    } on http.RequestAbortedException {
-      return;
-    } catch (e) {
-      throw ChatApiException('Cannot reach server ($_baseUrl): $e');
-    }
-
-    if (response.statusCode != 200) {
-      final errorBody = await response.stream.bytesToString();
-      throw ChatApiException(
-        'Chat request failed (HTTP ${response.statusCode}): $errorBody',
-        statusCode: response.statusCode,
-      );
-    }
-
-    try {
-      await for (final event in parseSseByteStream(response.stream)) {
-        yield event;
-      }
-    } on http.RequestAbortedException {
-      return;
-    }
-  }
 }
