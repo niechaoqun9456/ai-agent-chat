@@ -298,3 +298,9 @@ def test_event_broker_flags_resync_when_client_falls_behind_ring_buffer() -> Non
     events_gap, gap_flag = broker.replay_since(1)
     assert gap_flag is True
     assert events_gap == []
+
+    # A stale client watermark ahead of the current seq (server restarted or
+    # swapped) must also force a snapshot resync.
+    events_ahead, gap_ahead = broker.replay_since(99)
+    assert gap_ahead is True
+    assert events_ahead == []

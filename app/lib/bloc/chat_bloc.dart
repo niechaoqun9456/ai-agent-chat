@@ -152,7 +152,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
     switch (sseEvent) {
       case SyncReadySseEvent(:final latestSeq, :final resyncRequired):
-        if (latestSeq > _lastEventSeq && !resyncRequired) {
+        // Only calibrate on a fresh stream: when reconnecting with a cursor,
+        // replayed frames with seq <= latestSeq follow this handshake, so
+        // advancing early would drop them.
+        if (_lastEventSeq == 0 && latestSeq > 0 && !resyncRequired) {
           _lastEventSeq = latestSeq;
         }
         if (resyncRequired) {

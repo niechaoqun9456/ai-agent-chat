@@ -474,6 +474,110 @@ void main() {
         expect(receivedSinceSeqs, [null, 9]);
       },
     );
+
+    test(
+      'reconnect applies replayed events that follow sync_ready',
+      () async {
+        final firstStream = StreamController<ChatSseEvent>();
+        final secondStream = StreamController<ChatSseEvent>();
+        addTearDown(() => unawaited(firstStream.close()));
+        addTearDown(() => unawaited(secondStream.close()));
+
+        final repo = MockChatRepository();
+        when(() => repo.baseUrl).thenReturn('http://127.0.0.1:8000');
+        var callCount = 0;
+        when(
+          () => repo.subscribeEvents(
+            sinceSeq: any(named: 'sinceSeq'),
+            abortTrigger: any(named: 'abortTrigger'),
+          ),
+        ).thenAnswer((_) {
+          callCount++;
+          return callCount == 1 ? firstStream.stream : secondStream.stream;
+        });
+
+        final bloc = ChatBloc(
+          repository: repo,
+          syncReconnectDelay: const Duration(milliseconds: 10),
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(const ChatSyncStarted());
+        await Future<void>.delayed(Duration.zero);
+
+        firstStream.add(
+          const SessionCreatedSseEvent(
+            seq: 9,
+            session: ChatSession(
+              id: 's_9',
+              title: 'Before drop',
+              createdAt: 't',
+              updatedAt: 't',
+            ),
+          ),
+        );
+        await bloc.stream.firstWhere((s) => s.sessions.length == 1);
+
+        await firstStream.close();
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+
+        secondStream
+          ..add(
+            const SyncReadySseEvent(latestSeq: 11, resyncRequired: false),
+          )
+          // Replayed frames from the missed window (seq <= latestSeq).
+          ..add(
+            const SessionCreatedSseEvent(
+              seq: 10,
+              session: ChatSession(
+                id: 's_10',
+                title: 'Created offline',
+                createdAt: 't',
+                updatedAt: 't',
+              ),
+            ),
+          )
+          ..add(
+            const SessionUpdatedSseEvent(
+              seq: 11,
+              session: ChatSession(
+                id: 's_9',
+                title: 'Renamed offline',
+                createdAt: 't',
+                updatedAt: 't2',
+              ),
+            ),
+          );
+
+        await bloc.stream.firstWhere(
+          (s) =>
+              s.sessions.any((x) => x.id == 's_10') &&
+              s.sessions.any((x) => x.id == 's_9' && x.title == 'Renamed offline'),
+        );
+
+        // Live events beyond the replay window still flow normally.
+        secondStream.add(
+          const SessionCreatedSseEvent(
+            seq: 12,
+            session: ChatSession(
+              id: 's_12',
+              title: 'After reconnect',
+              createdAt: 't',
+              updatedAt: 't',
+            ),
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (s) => s.sessions.any((x) => x.id == 's_12'),
+        );
+
+        expect(bloc.state.sessions.map((s) => s.id).toList(), [
+          's_12',
+          's_9',
+          's_10',
+        ]);
+      },
+    );
   });
 
   group('HttpChatRepository multi-device endpoints', () {

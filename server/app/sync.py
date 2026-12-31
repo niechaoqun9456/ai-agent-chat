@@ -81,7 +81,14 @@ class EventBroker:
 
     def replay_since(self, last_seq: int) -> tuple[list[SyncEvent], bool]:
         """Return buffered events with `seq > last_seq` and whether a gap occurred."""
-        if last_seq <= 0 or not self._history:
+        if last_seq <= 0:
+            return ([], False)
+        if last_seq > self._seq:
+            # Server restarted (or a different server) and sequence numbers
+            # regressed; force a snapshot resync instead of waiting for seq
+            # to catch up to stale client watermarks.
+            return ([], True)
+        if not self._history:
             return ([], False)
         oldest_seq = self._history[0].seq
         if last_seq < oldest_seq - 1:
