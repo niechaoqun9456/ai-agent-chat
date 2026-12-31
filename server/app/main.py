@@ -1,8 +1,9 @@
-"""FastAPI entrypoint exposing multi-session REST routes and SSE chat streaming."""
+"""FastAPI entrypoint exposing multi-session REST routes, SSE sync stream, and chat turns."""
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Literal
@@ -19,9 +20,11 @@ from app.config import Settings
 from app.llm.client import LLMClient
 from app.llm.deepseek import DeepSeekLLMClient
 from app.storage.sqlite_store import SQLiteSessionStore
+from app.sync import EventBroker, SessionBusyError, TurnCoordinator
 from app.tools.registry import ToolRegistry, build_default_registry
 
 DEFAULT_HISTORY_PAGE_SIZE = 20
+DEFAULT_SSE_HEARTBEAT_SECONDS = 15.0
 
 
 class CreateSessionRequest(BaseModel):
@@ -41,12 +44,40 @@ class ChatStreamRequest(BaseModel):
         default=None,
         description="Optional per-request reasoning effort (low, high, max)",
     )
+    client_message_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional client-generated ID for deduplicating optimistic messages",
+    )
 
 
-def format_sse(event_type: str, data: dict[str, Any]) -> str:
-    """Encode a single SSE frame (`event` + JSON `data` + blank-line terminator)."""
+class SendSessionMessageRequest(BaseModel):
+    message: str = Field(..., min_length=1, description="User message text")
+    thinking: bool | None = Field(
+        default=None,
+        description="Optional per-request override for thinking mode",
+    )
+    reasoning_effort: Literal["low", "high", "max"] | None = Field(
+        default=None,
+        description="Optional per-request reasoning effort (low, high, max)",
+    )
+    client_message_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional client-generated ID for deduplicating optimistic messages",
+    )
+
+
+def format_sse(
+    event_type: str,
+    data: dict[str, Any],
+    *,
+    event_id: int | None = None,
+) -> str:
+    """Encode a single SSE frame (`id` + `event` + JSON `data` + blank-line terminator)."""
     payload = json.dumps(data, ensure_ascii=False)
-    return f"event: {event_type}\ndata: {payload}\n\n"
+    id_line = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{id_line}event: {event_type}\ndata: {payload}\n\n"
 
 
 def create_app(
@@ -55,6 +86,7 @@ def create_app(
     llm_client: LLMClient | None = None,
     tool_registry: ToolRegistry | None = None,
     store: SQLiteSessionStore | None = None,
+    heartbeat_seconds: float = DEFAULT_SSE_HEARTBEAT_SECONDS,
 ) -> FastAPI:
     """Application factory supporting dependency injection for tests."""
     cfg = settings or Settings.from_env()
@@ -74,8 +106,23 @@ def create_app(
         system_prompt=cfg.system_prompt,
         max_iterations=cfg.max_iterations,
     )
+    broker = EventBroker()
+    coordinator = TurnCoordinator(
+        agent_loop=agent_loop,
+        store=session_store,
+        broker=broker,
+    )
 
-    api = FastAPI(title="AI Chat Agent Server", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await coordinator.shutdown()
+
+    api = FastAPI(title="AI Chat Agent Server", version="0.1.0", lifespan=lifespan)
+    api.state.broker = broker
+    api.state.coordinator = coordinator
 
     # Allow cross-origin requests during local Flutter Web / mobile development.
     api.add_middleware(
@@ -110,7 +157,9 @@ def create_app(
     async def create_session(body: CreateSessionRequest | None = None) -> dict[str, Any]:
         title = body.title if body else "New chat"
         record = session_store.create_session(title=title)
-        return record.to_dict()
+        session_dict = record.to_dict()
+        coordinator.notify_session_created(session_dict)
+        return session_dict
 
     @api.get("/api/sessions/{session_id}/messages")
     async def get_session_messages(
@@ -126,6 +175,7 @@ def create_app(
             before=before,
             limit=limit,
         )
+        active = coordinator.get_active_turn(session_id) if before is None else None
         return {
             "session": session.to_dict(),
             "messages": build_timeline_messages(
@@ -134,6 +184,8 @@ def create_app(
             ),
             "has_more": page.has_more,
             "next_cursor": page.next_cursor,
+            "active_turn": active.to_snapshot() if active is not None else None,
+            "latest_seq": broker.current_seq,
         }
 
     @api.delete("/api/sessions/{session_id}")
@@ -141,21 +193,160 @@ def create_app(
         deleted = session_store.delete_session(session_id)
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
+        coordinator.notify_session_deleted(session_id)
         return {"deleted": True, "session_id": session_id}
+
+    @api.post("/api/chat/messages", status_code=202)
+    async def send_chat_message(body: ChatStreamRequest) -> dict[str, Any]:
+        try:
+            started = await coordinator.start_turn(
+                user_message=body.message,
+                session_id=body.session_id,
+                thinking_enabled=body.thinking,
+                reasoning_effort=body.reasoning_effort,
+                client_message_id=body.client_message_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except SessionBusyError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "session_busy",
+                    "message": str(exc),
+                    "active_turn_id": exc.active_turn_id,
+                },
+            ) from exc
+        return {
+            "session_id": started.session_id,
+            "turn_id": started.turn_id,
+            "user_message_id": started.user_message_id,
+            "assistant_message_id": started.assistant_message_id,
+            "client_message_id": started.client_message_id,
+        }
+
+    @api.post("/api/sessions/{session_id}/messages", status_code=202)
+    async def send_session_message(
+        session_id: str,
+        body: SendSessionMessageRequest,
+    ) -> dict[str, Any]:
+        try:
+            started = await coordinator.start_turn(
+                user_message=body.message,
+                session_id=session_id,
+                thinking_enabled=body.thinking,
+                reasoning_effort=body.reasoning_effort,
+                client_message_id=body.client_message_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except SessionBusyError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "session_busy",
+                    "message": str(exc),
+                    "active_turn_id": exc.active_turn_id,
+                },
+            ) from exc
+        return {
+            "session_id": started.session_id,
+            "turn_id": started.turn_id,
+            "user_message_id": started.user_message_id,
+            "assistant_message_id": started.assistant_message_id,
+            "client_message_id": started.client_message_id,
+        }
+
+    @api.post("/api/sessions/{session_id}/cancel")
+    async def cancel_session_turn(session_id: str) -> dict[str, Any]:
+        cancelled = coordinator.cancel_session_turn(session_id)
+        return {"cancelled": cancelled, "session_id": session_id}
+
+    @api.get("/api/events")
+    async def sync_events(
+        request: Request,
+        since: int | None = Query(default=None, ge=0),
+    ) -> StreamingResponse:
+        raw_last_id = request.headers.get("last-event-id")
+        last_seq = since
+        if last_seq is None and raw_last_id is not None:
+            try:
+                last_seq = int(raw_last_id.strip())
+            except ValueError:
+                last_seq = None
+
+        async def event_generator() -> AsyncIterator[str]:
+            queue = broker.subscribe()
+            try:
+                resync_required = False
+                replayed = []
+                if last_seq is not None and last_seq > 0:
+                    replayed, resync_required = broker.replay_since(last_seq)
+
+                yield format_sse(
+                    "sync_ready",
+                    {
+                        "latest_seq": broker.current_seq,
+                        "resync_required": resync_required,
+                        "active_sessions": coordinator.active_session_ids(),
+                    },
+                )
+
+                last_emitted_seq = last_seq or 0
+                for item in replayed:
+                    yield format_sse(item.event_type, item.payload, event_id=item.seq)
+                    last_emitted_seq = max(last_emitted_seq, item.seq)
+
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    try:
+                        item = await asyncio.wait_for(
+                            queue.get(),
+                            timeout=heartbeat_seconds,
+                        )
+                    except asyncio.TimeoutError:
+                        yield ": keep-alive\n\n"
+                        continue
+                    if item is None:
+                        return
+                    if item.seq <= last_emitted_seq:
+                        continue
+                    last_emitted_seq = item.seq
+                    yield format_sse(item.event_type, item.payload, event_id=item.seq)
+            except asyncio.CancelledError:
+                return
+            finally:
+                broker.unsubscribe(queue)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @api.post("/api/chat/stream")
     async def chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
         async def event_generator() -> AsyncIterator[str]:
             event: AgentEvent
             try:
-                async for event in agent_loop.run_turn(
+                async for event in coordinator.stream_legacy_turn(
                     user_message=body.message,
                     session_id=body.session_id,
                     thinking_enabled=body.thinking,
                     reasoning_effort=body.reasoning_effort,
-                    is_cancelled=request.is_disconnected,
+                    is_disconnected=request.is_disconnected,
                 ):
                     yield format_sse(event.event_type, event.to_payload())
+            except SessionBusyError as exc:
+                yield format_sse(
+                    "error",
+                    {"code": "session_busy", "message": str(exc)},
+                )
             except asyncio.CancelledError:
                 return
 

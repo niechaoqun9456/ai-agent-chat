@@ -50,6 +50,73 @@ void main() {
       ]);
     });
 
+    test('parses multi-device sync events with sequence ids', () async {
+      const raw =
+          'event: sync_ready\n'
+          'data: {"latest_seq":12,"resync_required":false,"active_sessions":["s1"]}\n\n'
+          'id: 13\n'
+          'event: session_created\n'
+          'data: {"session":{"id":"s2","title":"Mobile","created_at":"t1","updated_at":"t1"}}\n\n'
+          'id: 14\n'
+          'event: turn_started\n'
+          'data: {"session_id":"s2","turn_id":"turn_1","assistant_message_id":"assistant_turn_1","client_message_id":"c1","user_message":{"id":"msg_1","role":"user","blocks":[{"type":"text","id":"text_1","content":"Hello"}]}}\n\n'
+          'id: 15\n'
+          'event: token\n'
+          'data: {"session_id":"s2","turn_id":"turn_1","assistant_message_id":"assistant_turn_1","delta":"World"}\n\n'
+          'id: 16\n'
+          'event: cancelled\n'
+          'data: {"session_id":"s2","turn_id":"turn_1","assistant_message_id":"assistant_turn_1"}\n\n'
+          'id: 17\n'
+          'event: session_deleted\n'
+          'data: {"session_id":"s2"}\n\n';
+
+      final events = await parseSseByteStream(
+        Stream.value(utf8.encode(raw)),
+      ).toList();
+
+      expect(events.length, 6);
+      expect(
+        events[0],
+        const SyncReadySseEvent(
+          latestSeq: 12,
+          resyncRequired: false,
+          activeSessions: ['s1'],
+        ),
+      );
+      expect(events[1], isA<SessionCreatedSseEvent>().having((e) => e.seq, 'seq', 13));
+      expect(
+        events[2],
+        isA<TurnStartedSseEvent>()
+            .having((e) => e.seq, 'seq', 14)
+            .having((e) => e.sessionId, 'sessionId', 's2')
+            .having((e) => e.userMessage.content, 'user content', 'Hello')
+            .having((e) => e.clientMessageId, 'clientMessageId', 'c1'),
+      );
+      expect(
+        events[3],
+        const TokenSseEvent(
+          seq: 15,
+          sessionId: 's2',
+          turnId: 'turn_1',
+          assistantMessageId: 'assistant_turn_1',
+          delta: 'World',
+        ),
+      );
+      expect(
+        events[4],
+        const CancelledSseEvent(
+          seq: 16,
+          sessionId: 's2',
+          turnId: 'turn_1',
+          assistantMessageId: 'assistant_turn_1',
+        ),
+      );
+      expect(
+        events[5],
+        const SessionDeletedSseEvent(seq: 17, sessionId: 's2'),
+      );
+    });
+
     test('converts malformed JSON data into ErrorSseEvent without crashing', () async {
       final rawBytes = utf8.encode('event: token\ndata: {not-valid-json\n\n');
       final events = await parseSseByteStream(Stream.value(rawBytes)).toList();

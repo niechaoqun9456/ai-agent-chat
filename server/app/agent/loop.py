@@ -153,6 +153,7 @@ class AgentLoop:
         thinking_enabled: bool | None = None,
         reasoning_effort: str | None = None,
         is_cancelled: CancellationCheck | None = None,
+        user_already_persisted: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         clean_input = user_message.strip()
         if not clean_input:
@@ -167,6 +168,7 @@ class AgentLoop:
                     thinking_enabled=thinking_enabled,
                     reasoning_effort=reasoning_effort,
                     is_cancelled=is_cancelled,
+                    user_already_persisted=user_already_persisted,
                 ):
                     yield event
         else:
@@ -178,6 +180,7 @@ class AgentLoop:
                     thinking_enabled=thinking_enabled,
                     reasoning_effort=reasoning_effort,
                     is_cancelled=is_cancelled,
+                    user_already_persisted=user_already_persisted,
                 ):
                     yield event
 
@@ -189,6 +192,7 @@ class AgentLoop:
         thinking_enabled: bool | None,
         reasoning_effort: str | None,
         is_cancelled: CancellationCheck | None,
+        user_already_persisted: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         async def cancelled() -> bool:
             return is_cancelled is not None and await is_cancelled()
@@ -197,7 +201,8 @@ class AgentLoop:
         yield SessionEvent(session_id=session.id)
 
         messages = self._load_context(session.id)
-        self._record_user_message(session.id, clean_input, messages)
+        if not user_already_persisted:
+            self._record_user_message(session.id, clean_input, messages)
         openai_tools = self._tools.openai_tools()
 
         for iteration in range(1, self._max_iterations + 1):

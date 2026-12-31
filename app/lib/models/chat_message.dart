@@ -48,16 +48,21 @@ sealed class MessageBlock extends Equatable {
       'thinking' => ThinkingBlock(
           id: (json['id'] as String?) ?? '',
           content: (json['content'] as String?) ?? '',
-          isStreaming: false,
+          isStreaming: (json['is_streaming'] as bool?) ?? false,
         ),
       'tool_call' => ToolCallBlock(
           trace: ToolCallTrace(
             id: (json['id'] as String?) ?? '',
             name: (json['name'] as String?) ?? '',
             arguments: (json['arguments'] as String?) ?? '{}',
-            status: (json['is_error'] as bool? ?? false)
-                ? ToolCallStatus.failed
-                : ToolCallStatus.completed,
+            status: switch (json['status'] as String?) {
+              'running' => ToolCallStatus.running,
+              'failed' => ToolCallStatus.failed,
+              'completed' => ToolCallStatus.completed,
+              _ => (json['is_error'] as bool? ?? false)
+                  ? ToolCallStatus.failed
+                  : ToolCallStatus.completed,
+            },
             result: json['result'] as String?,
           ),
         ),
@@ -194,6 +199,7 @@ class ChatMessage extends Equatable {
       id: (json['id'] as String?) ?? '',
       role: role,
       blocks: parsedBlocks,
+      isStreaming: (json['is_streaming'] as bool?) ?? false,
       isCancelled: (json['cancelled'] as bool?) ?? false,
     );
   }

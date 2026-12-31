@@ -12,6 +12,26 @@ final class ChatSessionsLoaded extends ChatEvent {
   const ChatSessionsLoaded();
 }
 
+/// Connects (or reconnects) the persistent multi-device SSE sync stream.
+final class ChatSyncStarted extends ChatEvent {
+  const ChatSyncStarted();
+}
+
+/// Internal event dispatched when an SSE frame arrives from `/api/events`.
+final class _ChatSyncEventReceived extends ChatEvent {
+  const _ChatSyncEventReceived(this.sseEvent);
+
+  final ChatSseEvent sseEvent;
+
+  @override
+  List<Object?> get props => [sseEvent];
+}
+
+/// Internal event triggered when the sync stream disconnects and needs retry.
+final class _ChatSyncDisconnected extends ChatEvent {
+  const _ChatSyncDisconnected();
+}
+
 /// Switches to an existing session and loads its persisted history.
 final class ChatSessionSelected extends ChatEvent {
   const ChatSessionSelected(this.sessionId);

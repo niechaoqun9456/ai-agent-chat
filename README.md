@@ -25,12 +25,14 @@
 │   │   │   ├── events.py         # AgentEvent 事件模型
 │   │   │   ├── timeline.py       # 历史记录投影为前端时间线 blocks
 │   │   │   └── loop.py           # 手写 while 循环（流式拼接 tool_calls + 回填）
+│   │   ├── sync.py               # 多端实时同步（EventBroker 广播 + 后台 TurnCoordinator + Late Join 快照）
 │   │   └── storage/
 │   │       └── sqlite_store.py   # SQLite 多会话 & 完整 tool 历史（含 is_error）持久化
 │   └── tests/
 │       ├── fakes.py              # FakeLLMClient（按剧本返回流式分片）
 │       ├── test_agent_loop.py    # while 循环全分支单测
 │       ├── test_api_sse.py       # FastAPI TestClient SSE 协议与路由测试
+│       ├── test_multi_device_sync.py # 多端实时广播、中途加入、显式取消与断线补发测试
 │       ├── test_storage.py       # SQLite 多会话持久化测试
 │       └── test_smoke_live.py    # 可选真实 DeepSeek 冒烟测试（无 key 自动 skip）
 └── app/                          # Flutter 客户端（flutter_bloc）
@@ -45,8 +47,9 @@
     │   ├── bloc/                       # ChatBloc / ChatStreamReducer / ChatEvent / ChatState
     │   └── ui/                         # ChatPage / MessageBubble / AssistantTimeline(+timeline/) / ChatInputBar
     └── test/
-        ├── sse_parser_test.dart        # 分片断行与多字节 UTF-8 解析测试
+        ├── sse_parser_test.dart        # 分片断行、多字节 UTF-8 与同步事件解析测试
         ├── chat_bloc_test.dart         # bloc_test + mocktail 状态迁移测试
+        ├── multi_device_sync_test.dart # 多端实时同步、Late Join 快照与重连补发测试
         └── chat_page_widget_test.dart  # 流式渲染、工具中间态、自动滚动与错误态测试
 ```
 
@@ -75,6 +78,10 @@
 7. **对话历史向上分页**：
    - `GET /api/sessions/{id}/messages` 支持 `before=<cursor>` 和 `limit=<turns>`，默认返回最新一页完整对话轮次；页边界对齐到 `user` 消息，不会把 `assistant(tool_calls) → tool → assistant` 切断。
    - 响应额外返回 `has_more` 与 `next_cursor`；客户端使用 `reverse: true` 的列表，距顶部 200px 内触发加载更早一页，短页自动续页，前插去重后保留当前阅读位置；流式增长时按可见消息锚点修正滚动偏移，加载失败后提供 Retry 按钮并阻止在顶部连续自动重试。
+8. **多端实时同步（方案 A：读写分离 + 常驻 SSE 广播）**：
+   - **指令走 REST**：`POST /api/chat/messages` / `POST /api/sessions/{id}/messages` 立刻入库并启动后台 `asyncio.Task` 跑 `AgentLoop`（返回 `202` 与 `turn_id` / `assistant_message_id`，支持 `client_message_id` 去重合并）；显式取消走 `POST /api/sessions/{id}/cancel`，单端断网或切后台不会掐断其他端正在观看的回复。
+   - **同步走常驻 SSE**：所有在线客户端订阅 `GET /api/events`，接收带全局递增 `id:`（`seq`）的会话增删改与回合实时事件（`sync_ready` / `session_created` / `session_updated` / `session_deleted` / `turn_started` / `thinking` / `tool_call` / `tool_result` / `token` / `done` / `cancelled` / `error`），断线自动重连并携带 `Last-Event-ID` / `since` 补发；若超出环形缓冲则下发 `resync_required` 触发全量重同步。
+   - **中途加入（Late Join）**：`GET /api/sessions/{id}/messages` 附带 `active_turn` 快照与 `latest_seq`，另一端在回复生成中途切入也能立刻看到已产出的思考、工具与文本，并无缝接续后续流式增量。旧的 `POST /api/chat/stream` 路由仍保留兼容并同样向其他端广播。
 
 ---
 

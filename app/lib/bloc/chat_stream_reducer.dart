@@ -6,7 +6,7 @@ import 'package:ai_chat_app/models/chat_sse_event.dart';
 /// Reduces incoming [ChatSseEvent] frames into updated [ChatState] snapshots.
 ///
 /// Extracted from [ChatBloc] so stream block assembly, elapsed-time tracking,
-/// and error cleanup stay isolated from session CRUD and Bloc orchestration.
+/// session list upserts, and error cleanup stay isolated from Bloc orchestration.
 class ChatStreamReducer {
   ChatStreamReducer({DateTime Function()? clock})
       : _clock = clock ?? DateTime.now;
@@ -14,6 +14,116 @@ class ChatStreamReducer {
   final DateTime Function() _clock;
   int _blockSeq = 0;
   final Map<String, DateTime> _thinkingStartedAt = {};
+
+  /// Upserts a [ChatSession] into [existing], moving it to the top when
+  /// updated or created so sidebar ordering stays in sync across devices.
+  List<ChatSession> upsertSession(
+    List<ChatSession> existing,
+    ChatSession session, {
+    bool moveToTop = true,
+  }) {
+    final without = existing.where((s) => s.id != session.id).toList();
+    if (moveToTop) {
+      return [session, ...without];
+    }
+    final index = existing.indexWhere((s) => s.id == session.id);
+    if (index == -1) {
+      return [session, ...without];
+    }
+    final next = List<ChatSession>.from(existing);
+    next[index] = session;
+    return next;
+  }
+
+  /// Applies a [TurnStartedSseEvent] to the currently visible session,
+  /// reconciling optimistic local placeholders by [clientMessageId] / IDs
+  /// or appending both the remote user message and streaming assistant stub.
+  ChatState applyTurnStarted({
+    required ChatState current,
+    required TurnStartedSseEvent event,
+    required String? pendingClientMessageId,
+    required String? pendingLocalAssistantId,
+  }) {
+    final nextSessions = event.session != null
+        ? upsertSession(current.sessions, event.session!)
+        : current.sessions;
+
+    final matchesPendingLocal =
+        pendingClientMessageId != null &&
+        event.clientMessageId == pendingClientMessageId;
+
+    // Only mutate the message timeline if this event belongs to the active
+    // session, completes a brand-new session we just started locally, or the
+    // device is sitting on a blank "New chat" and should follow the remote turn.
+    final isBlankNewChat =
+        current.currentSessionId == null && current.messages.isEmpty;
+    final appliesToVisible =
+        current.currentSessionId == event.sessionId ||
+        (current.currentSessionId == null && matchesPendingLocal) ||
+        isBlankNewChat;
+
+    if (!appliesToVisible) {
+      return current.copyWith(sessions: nextSessions);
+    }
+
+    final nextMessages = List<ChatMessage>.from(current.messages);
+    final serverUser = event.userMessage;
+    final serverAssistantId = event.assistantMessageId;
+
+    if (matchesPendingLocal) {
+      // Replace optimistic user message with server-canonical user message.
+      final userIdx = nextMessages.indexWhere(
+        (m) => m.id == pendingClientMessageId || m.id == serverUser.id,
+      );
+      if (userIdx >= 0) {
+        nextMessages[userIdx] = serverUser;
+      } else {
+        nextMessages.add(serverUser);
+      }
+
+      // Re-key optimistic assistant placeholder to the server's assistant ID.
+      final assistantIdx = nextMessages.indexWhere(
+        (m) =>
+            m.id == serverAssistantId ||
+            (pendingLocalAssistantId != null &&
+                m.id == pendingLocalAssistantId),
+      );
+      if (assistantIdx >= 0) {
+        final existingAssistant = nextMessages[assistantIdx];
+        nextMessages[assistantIdx] = ChatMessage(
+          id: serverAssistantId,
+          role: MessageRole.assistant,
+          blocks: existingAssistant.blocks,
+          isStreaming: true,
+          isCancelled: existingAssistant.isCancelled,
+        );
+      } else {
+        nextMessages.add(
+          ChatMessage.assistant(id: serverAssistantId, isStreaming: true),
+        );
+      }
+    } else {
+      // Remote device started this turn (or turn_started replayed).
+      if (!nextMessages.any((m) => m.id == serverUser.id)) {
+        nextMessages.add(serverUser);
+      }
+      if (!nextMessages.any((m) => m.id == serverAssistantId)) {
+        nextMessages.add(
+          ChatMessage.assistant(id: serverAssistantId, isStreaming: true),
+        );
+      }
+    }
+
+    return current.copyWith(
+      status: current.status == ChatStatus.streaming
+          ? ChatStatus.streaming
+          : ChatStatus.loading,
+      currentSessionId: event.sessionId,
+      sessions: nextSessions,
+      messages: nextMessages,
+      clearError: true,
+    );
+  }
 
   ChatState applyEvent({
     required ChatState current,
@@ -30,16 +140,19 @@ class ChatStreamReducer {
           ? current
           : current.copyWith(
               status: ChatStatus.streaming,
-              messages: _updateAssistant(
+              messages: _updateOrAppendAssistant(
                 current.messages,
                 assistantId,
-                (msg) => msg.copyWith(blocks: _appendThinking(msg.blocks, delta)),
+                (msg) => msg.copyWith(
+                  blocks: _appendThinking(msg.blocks, delta),
+                  isStreaming: true,
+                ),
               ),
             ),
       ToolCallSseEvent(:final id, :final name, :final arguments) =>
         current.copyWith(
           status: ChatStatus.streaming,
-          messages: _updateAssistant(
+          messages: _updateOrAppendAssistant(
             current.messages,
             assistantId,
             (msg) {
@@ -51,14 +164,14 @@ class ChatStreamReducer {
               );
               final nextBlocks = _finalizeThinkingBlocks(msg.blocks)
                 ..add(ToolCallBlock(trace: trace));
-              return msg.copyWith(blocks: nextBlocks);
+              return msg.copyWith(blocks: nextBlocks, isStreaming: true);
             },
           ),
         ),
       ToolResultSseEvent(:final id, :final result, :final isError) =>
         current.copyWith(
           status: ChatStatus.streaming,
-          messages: _updateAssistant(
+          messages: _updateOrAppendAssistant(
             current.messages,
             assistantId,
             (msg) {
@@ -82,10 +195,13 @@ class ChatStreamReducer {
         ),
       TokenSseEvent(:final delta) => current.copyWith(
           status: ChatStatus.streaming,
-          messages: _updateAssistant(
+          messages: _updateOrAppendAssistant(
             current.messages,
             assistantId,
-            (msg) => msg.copyWith(blocks: _appendText(msg.blocks, delta)),
+            (msg) => msg.copyWith(
+              blocks: _appendText(msg.blocks, delta),
+              isStreaming: true,
+            ),
           ),
         ),
       DoneSseEvent(:final sessionId) => current.copyWith(
@@ -102,11 +218,21 @@ class ChatStreamReducer {
           ),
           clearError: true,
         ),
+      CancelledSseEvent() => finalizeCancelledStream(
+          current: current,
+          assistantId: assistantId,
+        ),
       ErrorSseEvent(:final message) => toErrorState(
           current: current,
           assistantId: assistantId,
           message: message,
         ),
+      SyncReadySseEvent() ||
+      SessionCreatedSseEvent() ||
+      SessionUpdatedSseEvent() ||
+      SessionDeletedSseEvent() ||
+      TurnStartedSseEvent() =>
+        current,
     };
   }
 
@@ -270,6 +396,21 @@ class ChatStreamReducer {
     return messages
         .map((m) => m.id == assistantId ? transform(m) : m)
         .toList();
+  }
+
+  List<ChatMessage> _updateOrAppendAssistant(
+    List<ChatMessage> messages,
+    String assistantId,
+    ChatMessage Function(ChatMessage) transform,
+  ) {
+    final exists = messages.any((m) => m.id == assistantId);
+    if (exists) {
+      return _updateAssistant(messages, assistantId, transform);
+    }
+    return [
+      ...messages,
+      transform(ChatMessage.assistant(id: assistantId, isStreaming: true)),
+    ];
   }
 
   List<ChatSession> _upsertSessionList(

@@ -8,17 +8,77 @@ import 'package:ai_chat_app/models/chat_sse_event.dart';
 import 'package:ai_chat_app/models/reasoning_effort.dart';
 import 'package:http/http.dart' as http;
 
-/// One chronological page of history plus the cursor for older turns.
+/// Snapshot of an in-flight assistant turn returned for late-joining clients.
+class ActiveTurnSnapshot {
+  const ActiveTurnSnapshot({
+    required this.turnId,
+    required this.sessionId,
+    required this.userMessageId,
+    required this.assistantMessage,
+    this.clientMessageId,
+  });
+
+  factory ActiveTurnSnapshot.fromJson(Map<String, dynamic> json) {
+    final rawAssistant =
+        json['assistant_message'] as Map<String, dynamic>? ?? const {};
+    return ActiveTurnSnapshot(
+      turnId: (json['turn_id'] as String?) ?? '',
+      sessionId: (json['session_id'] as String?) ?? '',
+      userMessageId: (json['user_message_id'] as String?) ?? '',
+      clientMessageId: json['client_message_id'] as String?,
+      assistantMessage: ChatMessage.fromJson(rawAssistant),
+    );
+  }
+
+  final String turnId;
+  final String sessionId;
+  final String userMessageId;
+  final String? clientMessageId;
+  final ChatMessage assistantMessage;
+}
+
+/// One chronological page of history plus paging cursor and optional live turn snapshot.
 class ChatHistoryPage {
   const ChatHistoryPage({
     required this.messages,
     required this.hasMore,
     this.nextCursor,
+    this.activeTurn,
+    this.latestSeq,
   });
 
   final List<ChatMessage> messages;
   final bool hasMore;
   final int? nextCursor;
+  final ActiveTurnSnapshot? activeTurn;
+  final int? latestSeq;
+}
+
+/// Metadata returned when the server accepts a user message for background execution.
+class TurnStartResponse {
+  const TurnStartResponse({
+    required this.sessionId,
+    required this.turnId,
+    required this.userMessageId,
+    required this.assistantMessageId,
+    this.clientMessageId,
+  });
+
+  factory TurnStartResponse.fromJson(Map<String, dynamic> json) {
+    return TurnStartResponse(
+      sessionId: (json['session_id'] as String?) ?? '',
+      turnId: (json['turn_id'] as String?) ?? '',
+      userMessageId: (json['user_message_id'] as String?) ?? '',
+      assistantMessageId: (json['assistant_message_id'] as String?) ?? '',
+      clientMessageId: json['client_message_id'] as String?,
+    );
+  }
+
+  final String sessionId;
+  final String turnId;
+  final String userMessageId;
+  final String assistantMessageId;
+  final String? clientMessageId;
 }
 
 /// Data repository interface consumed by [ChatBloc] and mocked in unit tests.
@@ -38,6 +98,24 @@ abstract class ChatRepository {
 
   Future<void> deleteSession(String sessionId);
 
+  /// Submits a user message to run on the server and broadcast over `/api/events`.
+  Future<TurnStartResponse> sendMessage({
+    required String message,
+    String? sessionId,
+    ReasoningEffort reasoningEffort = ReasoningEffort.high,
+    String? clientMessageId,
+  });
+
+  /// Requests explicit cancellation of the currently active turn for [sessionId].
+  Future<void> cancelSessionTurn(String sessionId);
+
+  /// Opens the persistent multi-device SSE stream (`GET /api/events`).
+  Stream<ChatSseEvent> subscribeEvents({
+    int? sinceSeq,
+    Future<void>? abortTrigger,
+  });
+
+  /// Legacy single-request SSE chat stream (`POST /api/chat/stream`).
   Stream<ChatSseEvent> streamChat({
     required String message,
     String? sessionId,
@@ -56,7 +134,7 @@ class ChatApiException implements Exception {
   String toString() => message;
 }
 
-/// HTTP implementation that streams SSE responses via `http.Client.send`.
+/// HTTP implementation that sends commands over REST and consumes SSE via `http.Client.send`.
 class HttpChatRepository implements ChatRepository {
   HttpChatRepository({String? baseUrl, http.Client? httpClient})
     : _baseUrl = AppConfig.normalizeBaseUrl(
@@ -145,10 +223,20 @@ class HttpChatRepository implements ChatRepository {
     final nextCursor = rawCursor is int
         ? rawCursor
         : (rawCursor is num ? rawCursor.toInt() : int.tryParse('$rawCursor'));
+    final rawActiveTurn = data['active_turn'];
+    final activeTurn = rawActiveTurn is Map<String, dynamic>
+        ? ActiveTurnSnapshot.fromJson(rawActiveTurn)
+        : null;
+    final rawLatestSeq = data['latest_seq'];
+    final latestSeq = rawLatestSeq is int
+        ? rawLatestSeq
+        : (rawLatestSeq is num ? rawLatestSeq.toInt() : null);
     return ChatHistoryPage(
       messages: messages,
       hasMore: (data['has_more'] as bool?) ?? false,
       nextCursor: nextCursor,
+      activeTurn: activeTurn,
+      latestSeq: latestSeq,
     );
   }
 
@@ -160,6 +248,106 @@ class HttpChatRepository implements ChatRepository {
         'Failed to delete session (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
+    }
+  }
+
+  @override
+  Future<TurnStartResponse> sendMessage({
+    required String message,
+    String? sessionId,
+    ReasoningEffort reasoningEffort = ReasoningEffort.high,
+    String? clientMessageId,
+  }) async {
+    final path = sessionId != null
+        ? '/api/sessions/$sessionId/messages'
+        : '/api/chat/messages';
+    final body = <String, dynamic>{
+      'message': message,
+      'thinking': reasoningEffort.thinkingEnabled,
+      if (reasoningEffort.apiValue != null)
+        'reasoning_effort': reasoningEffort.apiValue,
+      'client_message_id': ?clientMessageId,
+    };
+
+    final http.Response response;
+    try {
+      response = await _httpClient.post(
+        _uri(path),
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      );
+    } catch (e) {
+      throw ChatApiException('Cannot reach server ($_baseUrl): $e');
+    }
+
+    if (response.statusCode != 202 && response.statusCode != 200) {
+      final errorBody = utf8.decode(response.bodyBytes, allowMalformed: true);
+      throw ChatApiException(
+        'Chat request failed (HTTP ${response.statusCode}): $errorBody',
+        statusCode: response.statusCode,
+      );
+    }
+    final data =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    return TurnStartResponse.fromJson(data);
+  }
+
+  @override
+  Future<void> cancelSessionTurn(String sessionId) async {
+    final http.Response response;
+    try {
+      response = await _httpClient.post(_uri('/api/sessions/$sessionId/cancel'));
+    } catch (e) {
+      throw ChatApiException('Failed to cancel turn ($_baseUrl): $e');
+    }
+    if (response.statusCode != 200) {
+      throw ChatApiException(
+        'Failed to cancel turn (HTTP ${response.statusCode})',
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
+  @override
+  Stream<ChatSseEvent> subscribeEvents({
+    int? sinceSeq,
+    Future<void>? abortTrigger,
+  }) async* {
+    final query = (sinceSeq != null && sinceSeq > 0)
+        ? <String, String>{'since': '$sinceSeq'}
+        : null;
+    final request = http.AbortableRequest(
+      'GET',
+      _uri('/api/events', query),
+      abortTrigger: abortTrigger,
+    )..headers['Accept'] = 'text/event-stream';
+    if (sinceSeq != null && sinceSeq > 0) {
+      request.headers['Last-Event-ID'] = '$sinceSeq';
+    }
+
+    final http.StreamedResponse response;
+    try {
+      response = await _httpClient.send(request);
+    } on http.RequestAbortedException {
+      return;
+    } catch (e) {
+      throw ChatApiException('Cannot reach sync stream ($_baseUrl): $e');
+    }
+
+    if (response.statusCode != 200) {
+      final errorBody = await response.stream.bytesToString();
+      throw ChatApiException(
+        'Sync stream failed (HTTP ${response.statusCode}): $errorBody',
+        statusCode: response.statusCode,
+      );
+    }
+
+    try {
+      await for (final event in parseSseByteStream(response.stream)) {
+        yield event;
+      }
+    } on http.RequestAbortedException {
+      return;
     }
   }
 

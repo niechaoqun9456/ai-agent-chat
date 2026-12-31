@@ -15,14 +15,20 @@ class AiChatApp extends StatelessWidget {
   const AiChatApp({
     required this.repository,
     this.loadInitialSessions = true,
+    this.enableSync,
     super.key,
   });
 
   final ChatRepository repository;
   final bool loadInitialSessions;
 
+  /// Defaults to [loadInitialSessions] so live app runs connect `/api/events`
+  /// automatically while isolated widget tests that omit sync mocks stay quiet.
+  final bool? enableSync;
+
   @override
   Widget build(BuildContext context) {
+    final shouldSync = enableSync ?? loadInitialSessions;
     return RepositoryProvider<ChatRepository>.value(
       value: repository,
       child: BlocProvider<ChatBloc>(
@@ -30,6 +36,9 @@ class AiChatApp extends StatelessWidget {
           final bloc = ChatBloc(repository: repository);
           if (loadInitialSessions) {
             bloc.add(const ChatSessionsLoaded());
+          }
+          if (shouldSync) {
+            bloc.add(const ChatSyncStarted());
           }
           return bloc;
         },
